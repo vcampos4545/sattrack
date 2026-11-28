@@ -41,3 +41,12 @@ body {
 .tabular {
   font-variant-numeric: tabular-nums;
 }
+
+/* Pass timeline: part of a row after that satellite's pass search stopped. */
+.timeline-unsearched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    color-mix(in srgb, var(--color-line-strong) 70%, transparent) 4px 5px
+  );
+}
