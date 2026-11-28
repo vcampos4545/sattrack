@@ -264,6 +264,27 @@ selected-object strip follow that satellite and pass.
 
 ![Combined pass schedule of eight Tracked-list satellites, sorted by AOS, with a Satellite column](docs/screenshots/tracked-schedule.jpg)
 
+**Pass timeline.** While "Tracked only" is on, a second panel under the
+schedule (`components/passes/PassTimeline.tsx`) draws the same passes on a
+shared local-time axis: one row per Tracked-list object, one block per pass
+from AOS to LOS, shaded by maximum elevation (under 30°, 30 to 60°, 60° and
+up). It reads the per-satellite results already in the pass store, so it uses
+the same mask and search window and runs no search of its own. A red line
+marks the simulation time and follows the time controls. The axis starts one
+hour before the current hour and runs to the end of the search window; the
+Show menu picks how much of it fits the panel width (6 h, 12 h, 24 h or all of
+it), and the rest scrolls sideways. Hovering or focusing a block shows AOS,
+LOS (with azimuths), maximum elevation and duration. Clicking it calls
+`selectSatellitePass`, like a schedule row. Objects without passes keep an
+empty row that says why (never above the mask, always above it, could not be
+predicted, still searching). Each search stops after the pass count in Pass
+search settings, so the part of a row after that point is hatched: blank there
+means "not searched", not "no pass". The layout math (window, time to x, local
+hour ticks across DST and half-hour zones, rows per satellite) is in
+`components/passes/timeline-layout.ts`, tested in `src/tests/passes/timeline-layout.test.ts`.
+
+![Pass timeline of seven Tracked-list satellites over 24 hours, with the current time marked](docs/screenshots/pass-timeline.png)
+
 ## Ground track and footprint
 
 ![Ground track and footprint panel: ISS track over the Indian Ocean, 10 degree footprint, observer inside it](docs/screenshots/ground-track.png)
@@ -453,6 +474,7 @@ azimuths, duration, `track: PassTrackSample[]`) and its `id`
 | Ground track and footprint | `components/ground-track/GroundTrackGlobe.tsx` |
 | Sky plot | `components/sky-plot/SkyPlot.tsx` |
 | Upcoming passes | `components/passes/UpcomingPasses.tsx` |
+| Pass timeline (Tracked only) | `components/passes/PassTimeline.tsx` |
 | Location panel (header drawer) | `components/location/LocationSelector.tsx` |
 | Time controls bar | `components/layout/TimeControls.tsx` |
 
@@ -648,6 +670,9 @@ the production build in Chromium with software WebGL and check that:
 - offline with no cache shows the error and Retry recovers;
 - offline with an expired cache falls back to it and says so;
 - without WebGL, both 3D views explain why and the other panels still work.
+- the Tracked-list pass timeline has a row per tracked object, pass blocks
+  with a hover tooltip, selects a pass on click, scrolls sideways on a narrow
+  screen, and goes away when "Tracked only" is turned off.
 
 CelesTrak requests in these tests go through `e2e/celestrak-cache.ts`: the
 first request for a URL downloads real data and stores it in `e2e/.cache/`
