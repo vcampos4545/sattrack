@@ -1,0 +1,435 @@
+/**
+ * Station protocol (see station/PROTOCOL.md): message types, parsing and the
+ * binary spectrum frame. Pure functions, no I/O.
+ *
+ * The wire uses snake_case; everything here is converted to camelCase at the
+ * boundary. Parsers never throw: malformed input returns null (or is
+ * reported as `{ type: 'unknown' }`) so a newer or broken server cannot crash
+ * the app.
+ */
+
+export const STATION_PROTOCOL_VERSION = 1;
+export const DEFAULT_STATION_PORT = 8765;
+
+/** WebSocket close codes the station uses. */
+export const CLOSE_UNAUTHORIZED = 4401;
+export const CLOSE_FORBIDDEN_ORIGIN = 4403;
+
+export type GainMode = 'manual' | 'auto';
+
+export interface StationSettings {
+  centerFreqHz: number;
+  sampleRateHz: number;
+  gainMode: GainMode;
+  gainDb: number;
+  ppm: number;
+  biasTee: boolean;
+  fftSize: number;
+  frameRateHz: number;
+  averaging: number;
+}
+
+export type StationSettingsPatch = Partial<StationSettings>;
+
+export interface RecordingFormatInfo {
+  id: string;
+  extension: string;
+  bytesPerSample: number;
+  label: string;
+}
+
+export interface StationCapabilities {
+  sampleRatesHz: number[];
+  sampleRateRangesHz: [number, number][];
+  freqRangeHz: [number, number];
+  ppmRange: [number, number];
+  fftSizes: number[];
+  frameRateRangeHz: [number, number];
+  averagingRange: [number, number];
+  formats: RecordingFormatInfo[];
+}
+
+export interface StationDevice {
+  connected: boolean;
+  error: string | null;
+  name: string | null;
+  tuner: string | null;
+  gainsDb: number[];
+  supportsBiasTee: boolean;
+  simulated: boolean;
+}
+
+export interface RecordingStatus {
+  name: string;
+  format: string;
+  centerFreqHz: number;
+  sampleRateHz: number;
+  startedAt: string;
+  endedAt: string | null;
+  elapsedS: number;
+  bytes: number;
+  samples: number;
+  droppedSamples: number;
+  stopReason: string | null;
+  bufferedBytes: number | null;
+}
+
+export interface DiskStatus {
+  path: string;
+  freeBytes: number;
+  totalBytes: number;
+  minFreeBytes: number;
+}
+
+export interface StationStatus {
+  time: string;
+  streaming: boolean;
+  samplesTotal: number;
+  clients: number;
+  recording: RecordingStatus | null;
+  disk: DiskStatus | null;
+}
+
+/** One entry of GET /api/recordings. Fields are null when a file has no sidecar. */
+export interface RecordingEntry {
+  name: string;
+  metaName: string | null;
+  format: string | null;
+  centerFreqHz: number | null;
+  sampleRateHz: number | null;
+  gainMode: string | null;
+  gainDb: number | null;
+  start: string | null;
+  end: string | null;
+  sampleCount: number | null;
+  droppedSamples: number;
+  stopReason: string | null;
+  sizeBytes: number | null;
+  missingData: boolean;
+  active: boolean;
+  retunes: number;
+}
+
+export interface HelloMessage {
+  type: 'hello';
+  protocol: number;
+  server: string;
+  capabilities: StationCapabilities;
+  settings: StationSettings;
+  device: StationDevice;
+  status: StationStatus | null;
+}
+
+export type ServerMessage =
+  | HelloMessage
+  | { type: 'settings'; settings: StationSettings }
+  | { type: 'device'; device: StationDevice }
+  | { type: 'status'; status: StationStatus }
+  | { type: 'recording_started'; recording: RecordingStatus }
+  | { type: 'recording_stopped'; recording: RecordingStatus }
+  | { type: 'recordings_changed' }
+  | { type: 'ack'; id: number | string | null; settings: StationSettings | null; recording: RecordingStatus | null }
+  | { type: 'error'; id: number | string | null; code: string; message: string; field: string | null }
+  | { type: 'pong'; id: number | string | null }
+  | { type: 'unknown'; raw: string };
+
+// ---------------------------------------------------------------------------
+// Field readers
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const numList = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => num(x) !== null) : []);
+const pair = (v: unknown, fallback: [number, number]): [number, number] => {
+  const l = numList(v);
+  return l.length === 2 ? [l[0]!, l[1]!] : fallback;
+};
+const msgId = (v: unknown): number | string | null => (typeof v === 'number' || typeof v === 'string' ? v : null);
+
+export function parseSettings(v: unknown): StationSettings | null {
+  if (!isObj(v)) return null;
+  const s = {
+    centerFreqHz: num(v.center_freq_hz),
+    sampleRateHz: num(v.sample_rate_hz),
+    gainMode: v.gain_mode === 'auto' || v.gain_mode === 'manual' ? v.gain_mode : null,
+    gainDb: num(v.gain_db),
+    ppm: num(v.ppm),
+    biasTee: typeof v.bias_tee === 'boolean' ? v.bias_tee : null,
+    fftSize: num(v.fft_size),
+    frameRateHz: num(v.frame_rate_hz),
+    averaging: num(v.averaging),
+  };
+  return Object.values(s).some((x) => x === null) ? null : (s as StationSettings);
+}
+
+const WIRE_NAMES: Record<keyof StationSettings, string> = {
+  centerFreqHz: 'center_freq_hz',
+  sampleRateHz: 'sample_rate_hz',
+  gainMode: 'gain_mode',
+  gainDb: 'gain_db',
+  ppm: 'ppm',
+  biasTee: 'bias_tee',
+  fftSize: 'fft_size',
+  frameRateHz: 'frame_rate_hz',
+  averaging: 'averaging',
+};
+
+/** camelCase patch to the wire's `params` object. Undefined fields are left out. */
+export function settingsPatchToWire(patch: StationSettingsPatch): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch) as [keyof StationSettings, unknown][]) {
+    if (value !== undefined && key in WIRE_NAMES) out[WIRE_NAMES[key]] = value;
+  }
+  return out;
+}
+
+export function parseDevice(v: unknown): StationDevice | null {
+  if (!isObj(v) || typeof v.connected !== 'boolean') return null;
+  return {
+    connected: v.connected,
+    error: str(v.error),
+    name: str(v.name),
+    tuner: str(v.tuner),
+    gainsDb: numList(v.gains_db),
+    supportsBiasTee: v.supports_bias_tee === true,
+    simulated: v.simulated === true,
+  };
+}
+
+export function parseRecordingStatus(v: unknown): RecordingStatus | null {
+  if (!isObj(v)) return null;
+  const name = str(v.name);
+  const format = str(v.format);
+  if (name === null || format === null) return null;
+  return {
+    name,
+    format,
+    centerFreqHz: num(v.center_freq_hz) ?? 0,
+    sampleRateHz: num(v.sample_rate_hz) ?? 0,
+    startedAt: str(v.started_at) ?? '',
+    endedAt: str(v.ended_at),
+    elapsedS: num(v.elapsed_s) ?? 0,
+    bytes: num(v.bytes) ?? 0,
+    samples: num(v.samples) ?? 0,
+    droppedSamples: num(v.dropped_samples) ?? 0,
+    stopReason: str(v.stop_reason),
+    bufferedBytes: num(v.buffered_bytes),
+  };
+}
+
+export function parseDisk(v: unknown): DiskStatus | null {
+  if (!isObj(v)) return null;
+  const free = num(v.free_bytes);
+  const total = num(v.total_bytes);
+  if (free === null || total === null) return null;
+  return { path: str(v.path) ?? '', freeBytes: free, totalBytes: total, minFreeBytes: num(v.min_free_bytes) ?? 0 };
+}
+
+export function parseStatus(v: unknown): StationStatus | null {
+  if (!isObj(v)) return null;
+  return {
+    time: str(v.time) ?? '',
+    streaming: v.streaming === true,
+    samplesTotal: num(v.samples_total) ?? 0,
+    clients: num(v.clients) ?? 0,
+    recording: v.recording == null ? null : parseRecordingStatus(v.recording),
+    disk: parseDisk(v.disk),
+  };
+}
+
+export function parseCapabilities(v: unknown): StationCapabilities | null {
+  if (!isObj(v)) return null;
+  const formats = Array.isArray(v.formats)
+    ? v.formats.flatMap((f) => {
+        if (!isObj(f) || str(f.id) === null) return [];
+        return [{ id: f.id as string, extension: str(f.extension) ?? '', bytesPerSample: num(f.bytes_per_sample) ?? 0, label: str(f.label) ?? (f.id as string) }];
+      })
+    : [];
+  const ranges = Array.isArray(v.sample_rate_ranges_hz) ? v.sample_rate_ranges_hz.map((r) => pair(r, [0, 0])) : [];
+  return {
+    sampleRatesHz: numList(v.sample_rates_hz),
+    sampleRateRangesHz: ranges,
+    freqRangeHz: pair(v.freq_range_hz, [24e6, 1766e6]),
+    ppmRange: pair(v.ppm_range, [-200, 200]),
+    fftSizes: numList(v.fft_sizes),
+    frameRateRangeHz: pair(v.frame_rate_range_hz, [1, 30]),
+    averagingRange: pair(v.averaging_range, [1, 32]),
+    formats,
+  };
+}
+
+export function parseRecordingEntry(v: unknown): RecordingEntry | null {
+  if (!isObj(v) || str(v.name) === null) return null;
+  return {
+    name: v.name as string,
+    metaName: str(v.meta_name),
+    format: str(v.format),
+    centerFreqHz: num(v.center_freq_hz),
+    sampleRateHz: num(v.sample_rate_hz),
+    gainMode: str(v.gain_mode),
+    gainDb: num(v.gain_db),
+    start: str(v.start),
+    end: str(v.end),
+    sampleCount: num(v.sample_count),
+    droppedSamples: num(v.dropped_samples) ?? 0,
+    stopReason: str(v.stop_reason),
+    sizeBytes: num(v.size_bytes),
+    missingData: v.missing_data === true,
+    active: v.active === true,
+    retunes: num(v.retunes) ?? 0,
+  };
+}
+
+export function parseRecordingList(v: unknown): { recordings: RecordingEntry[]; disk: DiskStatus | null } | null {
+  if (!isObj(v) || !Array.isArray(v.recordings)) return null;
+  return {
+    recordings: v.recordings.map(parseRecordingEntry).filter((r): r is RecordingEntry => r !== null),
+    disk: parseDisk(v.disk),
+  };
+}
+
+/** Parse one text message from the station. Returns null for a malformed known message. */
+export function parseServerMessage(text: string): ServerMessage | null {
+  let m: unknown;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isObj(m) || typeof m.type !== 'string') return null;
+  switch (m.type) {
+    case 'hello': {
+      const protocol = num(m.protocol);
+      const capabilities = parseCapabilities(m.capabilities);
+      const settings = parseSettings(m.settings);
+      const device = parseDevice(m.device);
+      if (protocol === null || !capabilities || !settings || !device) return null;
+      return { type: 'hello', protocol, server: str(m.server) ?? 'station', capabilities, settings, device, status: parseStatus(m.status) };
+    }
+    case 'settings': {
+      const settings = parseSettings(m.settings);
+      return settings && { type: 'settings', settings };
+    }
+    case 'device': {
+      const device = parseDevice(m.device);
+      return device && { type: 'device', device };
+    }
+    case 'status': {
+      // Status fields sit at the top level of the message, next to `type`.
+      const status = parseStatus(m);
+      return status && { type: 'status', status };
+    }
+    case 'recording_started':
+    case 'recording_stopped': {
+      const recording = parseRecordingStatus(m.recording);
+      return recording && { type: m.type, recording };
+    }
+    case 'recordings_changed':
+      return { type: 'recordings_changed' };
+    case 'ack':
+      return {
+        type: 'ack',
+        id: msgId(m.id),
+        settings: m.settings === undefined ? null : parseSettings(m.settings),
+        recording: m.recording == null ? null : parseRecordingStatus(m.recording),
+      };
+    case 'error':
+      return { type: 'error', id: msgId(m.id), code: str(m.code) ?? 'error', message: str(m.message) ?? 'unknown error', field: str(m.field) };
+    case 'pong':
+      return { type: 'pong', id: msgId(m.id) };
+    default:
+      return { type: 'unknown', raw: text };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Binary spectrum frame
+
+export const FRAME_KIND_SPECTRUM = 1;
+export const FRAME_HEADER_BYTES = 40;
+
+export interface SpectrumFrame {
+  seq: number;
+  centerFreqHz: number;
+  sampleRateHz: number;
+  /** Unix seconds when the station computed the frame. */
+  timestampS: number;
+  fftSize: number;
+  /** dBFS per bin, lowest frequency first. Bin i is centered at center + (i - n/2) * rate / n. */
+  db: Float32Array;
+}
+
+/**
+ * Decode a binary spectrum frame: a 40-byte little-endian header, then int16
+ * hundredths of a dB. Returns null for anything that is not a well-formed
+ * version-1 spectrum frame.
+ */
+export function decodeSpectrumFrame(buf: ArrayBuffer): SpectrumFrame | null {
+  if (buf.byteLength < FRAME_HEADER_BYTES) return null;
+  const v = new DataView(buf);
+  if (v.getUint8(0) !== FRAME_KIND_SPECTRUM || v.getUint8(1) !== 1) return null;
+  const headerBytes = v.getUint16(2, true);
+  const count = v.getUint32(36, true);
+  if (headerBytes < FRAME_HEADER_BYTES || headerBytes % 2 !== 0 || headerBytes + count * 2 > buf.byteLength || count === 0) return null;
+  const db = new Float32Array(count);
+  for (let i = 0; i < count; i++) db[i] = v.getInt16(headerBytes + i * 2, true) / 100;
+  return {
+    seq: v.getUint32(4, true),
+    centerFreqHz: v.getFloat64(8, true),
+    sampleRateHz: v.getFloat64(16, true),
+    timestampS: v.getFloat64(24, true),
+    fftSize: v.getUint32(32, true),
+    db,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Addresses
+
+export interface StationAddress {
+  host: string;
+  port: number;
+  token: string;
+}
+
+/**
+ * Normalize what a person types as the host: drops a scheme, path and
+ * trailing slash, and takes a port written as `host:port`. IPv6 literals stay
+ * bracketed. Returns null for an empty or unusable host.
+ */
+export function normalizeHost(input: string): { host: string; port: number | null } | null {
+  let s = input.trim();
+  if (!s) return null;
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  s = s.split(/[/?#]/)[0] ?? '';
+  let port: number | null = null;
+  const v6 = /^\[([0-9a-f:.]+)\](?::(\d+))?$/i.exec(s);
+  if (v6) {
+    if (v6[2]) port = Number(v6[2]);
+    return { host: `[${v6[1]}]`, port };
+  }
+  if ((s.match(/:/g) ?? []).length > 1) return /^[0-9a-f:.]+$/i.test(s) ? { host: `[${s}]`, port: null } : null;
+  const hp = /^([^:\s]+)(?::(\d+))?$/.exec(s);
+  if (!hp) return null;
+  if (hp[2]) port = Number(hp[2]);
+  if (port !== null && (port < 1 || port > 65535)) return null;
+  return { host: hp[1]!, port };
+}
+
+export function stationHttpBase(a: StationAddress): string {
+  return `http://${a.host}:${a.port}`;
+}
+
+export function stationWsUrl(a: StationAddress, spectrum: boolean): string {
+  const q = new URLSearchParams();
+  if (a.token) q.set('token', a.token);
+  q.set('spectrum', spectrum ? '1' : '0');
+  return `ws://${a.host}:${a.port}/ws?${q}`;
+}
+
+/** Download URL. The token goes in the query because a plain link cannot send headers. */
+export function recordingDownloadUrl(a: StationAddress, name: string, meta = false): string {
+  const path = `/api/recordings/${encodeURIComponent(name)}${meta ? '/meta' : ''}`;
+  return a.token ? `${stationHttpBase(a)}${path}?token=${encodeURIComponent(a.token)}` : `${stationHttpBase(a)}${path}`;
+}

@@ -1,0 +1,331 @@
+# sattrack station protocol, version 1
+
+The station is an HTTP server with one WebSocket endpoint. The WebSocket
+carries control commands, status and binary spectrum frames. Plain HTTP lists,
+downloads and deletes recordings. Raw IQ never goes over the network while
+streaming; it only leaves the Pi when you download a finished recording.
+
+All clients share one device: a change made by one client is broadcast to all.
+
+Default address: `http://<pi>:8765`, WebSocket `ws://<pi>:8765/ws`.
+
+## Authentication and origins
+
+- **Token.** If the station runs with `--token` (or `SATTRACK_STATION_TOKEN`),
+  every request except `GET /api/health` needs it:
+  - WebSocket: `?token=<token>` in the URL (browsers cannot set headers on a
+    WebSocket).
+  - HTTP: `Authorization: Bearer <token>`, or `?token=<token>` (used by
+    download links, which cannot send headers).
+  The token is compared in constant time. Without `--token` the station is
+  open to anyone who can reach it.
+- **Origins.** Browsers send an `Origin` header. HTTP requests get CORS
+  headers only for allowed origins, and a WebSocket from another origin is
+  refused, so a random web page cannot drive the SDR from a browser on your
+  network. Default allowed origins: `http://localhost:5173`,
+  `http://127.0.0.1:5173`, `http://localhost:4173`, `http://127.0.0.1:4173`.
+  Add others with `--allow-origin`. Clients that send no `Origin` (scripts,
+  curl) are not affected.
+
+Plain HTTP, no TLS: the station is for a trusted home network. Do not expose
+the port to the internet.
+
+## HTTP
+
+| Method and path | Auth | Answer |
+|---|---|---|
+| `GET /api/health` | no | `{"ok": true, "server": "sattrack-station 0.1.0", "protocol": 1, "auth_required": false}` |
+| `GET /api/recordings` | yes | `{"recordings": [Recording...], "disk": Disk}`, newest first |
+| `GET /api/recordings/{name}` | yes | The data file as an attachment. `409` while that recording is still being written. |
+| `GET /api/recordings/{name}/meta` | yes | The `.sigmf-meta` sidecar (JSON). `404` if the file has none. |
+| `DELETE /api/recordings/{name}` | yes | Deletes the data file and its sidecar: `{"deleted": [names]}`. `409` while recording. Broadcasts `recordings_changed`. |
+
+`{name}` is the data file name exactly as listed. Names with path parts are
+refused with `400`. Errors use FastAPI's shape: `{"detail": "message"}` with
+`400`, `401`, `404` or `409`.
+
+**Recording** (list entry):
+
+```json
+{
+  "name": "2026-12-01_16-04-56_1024000SPS_137900000Hz.cu8",
+  "meta_name": "2026-12-01_16-04-56_1024000SPS_137900000Hz.sigmf-meta",
+  "format": "cu8",
+  "datatype": "cu8",
+  "center_freq_hz": 137900000,
+  "sample_rate_hz": 1024000,
+  "gain_mode": "manual",
+  "gain_db": 33.8,
+  "start": "2026-12-01T16:04:56.324Z",
+  "end": "2026-12-01T16:19:02.010Z",
+  "sample_count": 866304000,
+  "dropped_samples": 0,
+  "stop_reason": "stopped by user",
+  "size_bytes": 1732608000,
+  "missing_data": false,
+  "active": false,
+  "retunes": 0
+}
+```
+
+A data file in a known format without a sidecar (copied in by hand) is listed
+with `meta_name: null` and most fields `null`. `center_freq_hz` is the
+frequency at the start; `retunes` counts later frequency changes (see the
+sidecar's `captures`).
+
+**Disk**: `{"path": "/home/pi/sattrack-recordings", "free_bytes": 9045270528, "total_bytes": 31268536320, "min_free_bytes": 536870912}`.
+
+## WebSocket
+
+Connect to `/ws`. Query parameters:
+
+- `token`: see above.
+- `spectrum=0`: do not send spectrum frames until the client subscribes.
+  Default `1`.
+
+Text messages are JSON objects with a `type`. Binary messages are spectrum
+frames. Client messages larger than 16 KiB are refused.
+
+### Connection refusals
+
+The server accepts the socket, sends one `error` message and closes:
+
+| Close code | Error `code` | Meaning |
+|---|---|---|
+| 4401 | `unauthorized` | Missing or wrong token |
+| 4403 | `forbidden_origin` | The page's origin is not allowed (`--allow-origin`) |
+
+They are sent after accepting because a browser reports a refused handshake
+only as close code 1006, which looks the same as "station offline".
+
+### Server to client
+
+**`hello`**, first message after connecting:
+
+```json
+{
+  "type": "hello",
+  "protocol": 1,
+  "server": "sattrack-station 0.1.0",
+  "capabilities": {
+    "sample_rates_hz": [250000, 1024000, 1200000, 1536000, 1800000, 1920000, 2048000, 2400000, 2560000, 2880000, 3200000],
+    "sample_rate_ranges_hz": [[225001, 300000], [900001, 3200000]],
+    "freq_range_hz": [24000000, 1766000000],
+    "ppm_range": [-200, 200],
+    "fft_sizes": [256, 512, 1024, 2048, 4096, 8192, 16384],
+    "frame_rate_range_hz": [1.0, 30.0],
+    "averaging_range": [1, 32],
+    "gain_modes": ["manual", "auto"],
+    "formats": [
+      {"id": "cu8", "extension": ".cu8", "bytes_per_sample": 2, "label": "cu8: 8-bit unsigned I/Q (RTL-SDR native, smallest)"},
+      {"id": "cs16", "extension": ".cs16", "bytes_per_sample": 4, "label": "cs16: 16-bit signed I/Q"},
+      {"id": "cf32", "extension": ".cf32", "bytes_per_sample": 8, "label": "cf32: 32-bit float I/Q"},
+      {"id": "wav", "extension": ".wav", "bytes_per_sample": 4, "label": "WAV: 16-bit stereo I/Q (SatDump wav16)"}
+    ]
+  },
+  "settings": Settings,
+  "device": Device,
+  "status": Status
+}
+```
+
+A client must check `protocol` and stop if it does not support it.
+
+**Settings** (the shared state; also sent alone as `{"type": "settings", "settings": Settings}` whenever any client changes it, or when the device reopens):
+
+```json
+{
+  "center_freq_hz": 137900000,
+  "sample_rate_hz": 1024000,
+  "gain_mode": "manual",
+  "gain_db": 33.8,
+  "ppm": 0,
+  "bias_tee": false,
+  "fft_size": 2048,
+  "frame_rate_hz": 15.0,
+  "averaging": 4
+}
+```
+
+- `gain_mode`: `"manual"` uses `gain_db`; `"auto"` is the tuner's AGC (the
+  RTL2832's digital AGC stays off). `gain_db` is snapped to the nearest value
+  in the device's gain list.
+- `averaging`: FFTs averaged (mean of power) into each frame.
+
+**Device** (also `{"type": "device", "device": Device}` when it changes):
+
+```json
+{
+  "connected": true,
+  "error": null,
+  "name": "Generic RTL2832U OEM",
+  "tuner": "R820T",
+  "gains_db": [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6],
+  "supports_bias_tee": true,
+  "simulated": false
+}
+```
+
+When the dongle is missing or fails, `connected` is `false`, `error` says why
+and the other fields are absent. The station retries opening it every 3
+seconds.
+
+**`status`**, every second, fields at the top level:
+
+```json
+{
+  "type": "status",
+  "clients": 2,
+  "time": "2026-12-01T16:04:57.273Z",
+  "streaming": true,
+  "samples_total": 2048000,
+  "recording": RecordingStatus or null,
+  "disk": Disk
+}
+```
+
+`streaming` is true while samples arrived in the last 1.5 s.
+
+**RecordingStatus**:
+
+```json
+{
+  "name": "2026-12-01_16-04-56_1024000SPS_137600000Hz.wav",
+  "format": "wav",
+  "center_freq_hz": 137600000,
+  "sample_rate_hz": 1024000,
+  "started_at": "2026-12-01T16:04:56.324Z",
+  "ended_at": null,
+  "elapsed_s": 12.5,
+  "bytes": 51200044,
+  "samples": 12800000,
+  "dropped_samples": 0,
+  "stop_reason": null,
+  "buffered_bytes": 0
+}
+```
+
+`bytes` includes a WAV header. `buffered_bytes` is data received but not yet
+written (it grows if the disk is slower than the stream).
+
+**`recording_started`** `{"recording": RecordingStatus}` and
+**`recording_stopped`** `{"recording": RecordingStatus}` are broadcast to every
+client. `stop_reason` is `"stopped by user"`, `"disk nearly full"`,
+`"write error: ..."`, `"device error: ..."` or `"station shutting down"`.
+
+**`recordings_changed`**: the list changed (started, stopped, deleted); fetch
+`GET /api/recordings` again.
+
+**`ack`** `{"id": <id>, ...}` answers a request. A `set` ack carries
+`settings`; `record_start` and `record_stop` acks carry `recording`
+(`null` for a stop when nothing was recording).
+
+**`error`** `{"id": <id or null>, "code": "...", "message": "...", "field": "..." or null}`.
+Codes: `bad_json`, `bad_message`, `too_large`, `unknown_type`, `bad_format`,
+`invalid_setting` (with `field`), `failed` (the device or disk refused),
+`unauthorized`, `forbidden_origin`.
+
+**`pong`** `{"id": <id>}` answers `ping`.
+
+### Client to server
+
+Every request may carry an `id` (number or string), echoed in its `ack` or
+`error`.
+
+| Message | Effect |
+|---|---|
+| `{"type": "set", "id": 1, "params": {"center_freq_hz": 137100000}}` | Change any subset of Settings. Validated as a whole: if one field is invalid nothing changes. `sample_rate_hz` cannot change while recording. |
+| `{"type": "record_start", "id": 2, "format": "cu8"}` | Start recording in `cu8`, `cs16`, `cf32` or `wav`. Fails if already recording, the SDR is not connected, or free space is below the minimum. |
+| `{"type": "record_stop", "id": 3}` | Stop. The ack comes after the file and sidecar are complete. |
+| `{"type": "subscribe", "id": 4, "spectrum": false}` | Turn spectrum frames on or off for this client. |
+| `{"type": "ping", "id": 5}` | Answered with `pong`. |
+
+Retuning during a recording is allowed: the sidecar gets a new capture
+segment at that sample (accurate to about one USB transfer, a few tens of
+milliseconds). Gain, PPM and bias-tee changes are written as annotations.
+
+### Spectrum frames (binary)
+
+Little-endian. A 40-byte header, then `bin_count` int16 values.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | kind, `1` = spectrum |
+| 1 | u8 | version, `1` |
+| 2 | u16 | header bytes (`40`; bins start here) |
+| 4 | u32 | sequence number |
+| 8 | f64 | center frequency, Hz |
+| 16 | f64 | sample rate, Hz |
+| 24 | f64 | time the frame was computed, Unix seconds |
+| 32 | u32 | FFT size |
+| 36 | u32 | bin count |
+| 40 | i16[bin count] | power, hundredths of a dB (dBFS x 100), floor -200 dB |
+
+Bins run from the lowest frequency up: bin `i` is centered at
+`center + (i - n/2) * rate / n`. Power is dBFS: a full-scale complex tone
+centered on a bin reads 0 dB, whatever the FFT size or window
+(4-term Blackman-Harris, normalized by its coherent gain). The noise floor
+per bin drops as the FFT grows, as in SDR++.
+
+Frames are computed on the Pi at `frame_rate_hz` from the newest samples, and
+only while at least one client wants them. Each client has a one-frame slot:
+a slow client gets the newest frame and skips the rest, so it never delays
+other clients or the SDR. Frame size is `40 + 2 * fft_size` bytes: 4 KiB at
+FFT 2048, so about 60 KB/s at 15 fps.
+
+## Recordings on disk
+
+- Name: SatDump's convention in UTC, `YYYY-MM-DD_HH-MM-SS_<rate>SPS_<freq>Hz.<ext>`
+  (SatDump reads rate and frequency from it), plus `_2`, `_3` if a name is taken.
+- Sample encodings, converted from the dongle's native cu8 on the Pi:
+  - `cu8`: unsigned 8-bit I/Q as received (SigMF `cu8`).
+  - `cs16`: `(u8 - 128) * 256` as signed 16-bit little endian (SigMF `ci16_le`). Lossless.
+  - `cf32`: `(u8 - 127.5) / 127.5` as 32-bit float (SigMF `cf32_le`).
+  - `wav`: the cs16 samples in a 44-byte PCM WAV, 2 channels (I left, Q
+    right), sample rate = SDR rate. This is SatDump's `wav16` baseband format.
+    RIFF sizes are 32-bit: past 4 GiB they are written as `0xFFFFFFFF` ("read
+    to end of file"). Use `cs16` for longer recordings if your tool needs exact
+    sizes.
+- Sidecar `<name without extension>.sigmf-meta` (SigMF 1.2.0). It is written
+  when recording starts (`sattrack:complete: false`) and rewritten at the end:
+
+```json
+{
+  "global": {
+    "core:datatype": "cu8",
+    "core:sample_rate": 1024000,
+    "core:version": "1.2.0",
+    "core:num_channels": 1,
+    "core:dataset": "2026-12-01_16-04-56_1024000SPS_137900000Hz.cu8",
+    "core:recorder": "sattrack-station 0.1.0",
+    "core:hw": "Generic RTL2832U OEM (R820T)",
+    "core:description": "Raw IQ at 137.900000 MHz, 1024000 S/s",
+    "core:extensions": [{"name": "sattrack", "version": "1.0.0", "optional": true}],
+    "sattrack:format": "cu8",
+    "sattrack:gain_mode": "manual",
+    "sattrack:gain_db": 33.8,
+    "sattrack:ppm": 0,
+    "sattrack:bias_tee": false,
+    "sattrack:start_datetime": "2026-12-01T16:04:56.324Z",
+    "sattrack:end_datetime": "2026-12-01T16:19:02.010Z",
+    "sattrack:sample_count": 866304000,
+    "sattrack:dropped_samples": 0,
+    "sattrack:complete": true,
+    "sattrack:stop_reason": "stopped by user"
+  },
+  "captures": [
+    {"core:sample_start": 0, "core:frequency": 137900000, "core:datetime": "2026-12-01T16:04:56.324Z"}
+  ],
+  "annotations": []
+}
+```
+
+  The data file keeps its native extension, so the sidecar names it with
+  `core:dataset` (SigMF's non-conforming dataset field). A WAV capture also
+  has `core:header_bytes: 44`.
+- If the disk cannot keep up for longer than the write buffer (`--buffer-mb`,
+  default 256 MB, about a minute of cu8 at 2 Msps), blocks are dropped. Drops
+  are counted in `dropped_samples` and marked by annotations at the sample
+  where they happened; they are never hidden.
+- Recording stops by itself when free space falls to `--min-free-mb`
+  (default 512 MB) and refuses to start below it.

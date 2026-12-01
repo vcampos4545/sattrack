@@ -1,0 +1,27 @@
+[project]
+name = "sattrack-station"
+version = "0.1.0"
+description = "RTL-SDR station service for sattrack: live spectrum, waterfall and IQ recording over HTTP and WebSocket"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.24",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.27",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "httpx>=0.25"]
+
+[project.scripts]
+sattrack-station = "sattrack_station.__main__:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["sattrack_station"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

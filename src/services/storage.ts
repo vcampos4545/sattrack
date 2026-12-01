@@ -181,4 +181,5 @@ export const PERSIST_KEYS = {
   satellites: 'sattrack.satellites.v1',
   observer: 'sattrack.observer.v1',
   settings: 'sattrack.settings.v1',
+  station: 'sattrack.station.v1',
 } as const;

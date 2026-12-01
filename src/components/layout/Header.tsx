@@ -1,18 +1,55 @@
-import { MapPin, Satellite, Settings } from 'lucide-react';
-import { useState } from 'react';
+import { Globe2, MapPin, RadioTower, Satellite, Settings } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { setAppView, useAppView, type AppView } from '../../hooks/use-app-view';
 import { useObserverStore } from '../../stores/observer-store';
+import { useStationStore } from '../../stores/station-store';
 import { formatLatitude, formatLongitude } from '../../utils/format';
 import { LocationSelector } from '../location/LocationSelector';
 import { CatalogStatus } from '../satellite/CatalogStatus';
 import { SatelliteSearch } from '../satellite/SatelliteSearch';
+import { PHASE_LABEL, PhaseDot } from '../station/ConnectionBar';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SettingsMenu } from './SettingsMenu';
 
 type Drawer = 'location' | 'settings' | null;
 
+/** Tracking (the dashboard) and Station (the Pi receiver) views. */
+function ViewTabs({ view }: { view: AppView }) {
+  const phase = useStationStore((s) => s.phase);
+  const recording = useStationStore((s) => s.status?.recording != null);
+  const tab = (v: AppView, label: string, Icon: typeof Globe2, extra?: ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setAppView(v)}
+      aria-current={view === v ? 'page' : undefined}
+      aria-label={label}
+      className={`flex items-center gap-1.5 border px-2 py-1 text-[11px] ${view === v ? 'border-line-strong bg-panel-raised text-ink' : 'border-transparent text-muted hover:text-ink'}`}
+    >
+      <Icon className="size-3.5" aria-hidden />
+      <span className="hidden sm:inline">{label}</span>
+      {extra}
+    </button>
+  );
+  return (
+    <nav className="flex items-center gap-1" aria-label="Views">
+      {tab('tracking', 'Tracking', Globe2)}
+      {tab(
+        'station',
+        'Station',
+        RadioTower,
+        <span className="flex items-center gap-1" title={`Station: ${PHASE_LABEL[phase]}${recording ? ', recording' : ''}`}>
+          <PhaseDot phase={phase} />
+          {recording && <span className="font-mono text-[9px] text-danger">REC</span>}
+        </span>,
+      )}
+    </nav>
+  );
+}
+
 export function Header() {
   const [drawer, setDrawer] = useState<Drawer>(null);
   const location = useObserverStore((s) => s.location);
+  const view = useAppView();
   const toggle = (d: Exclude<Drawer, null>) => setDrawer((cur) => (cur === d ? null : d));
 
   return (
@@ -21,9 +58,8 @@ export function Header() {
         <Satellite className="size-4 text-accent" aria-hidden />
         <span className="font-mono text-[13px] font-semibold tracking-[0.2em]">SATTRACK</span>
       </div>
-      <div className="min-w-0 flex-1">
-        <SatelliteSearch />
-      </div>
+      <ViewTabs view={view} />
+      <div className="min-w-0 flex-1">{view === 'tracking' && <SatelliteSearch />}</div>
       <CatalogStatus />
       <button
         type="button"
