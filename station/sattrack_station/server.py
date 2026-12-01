@@ -271,12 +271,17 @@ def create_app(station: Station, config: ServerConfig | None = None, *, start_st
 
     @app.websocket("/ws")
     async def websocket(ws: WebSocket) -> None:
+        # Refusals are sent after accepting: a browser reports a refused
+        # handshake only as close code 1006, indistinguishable from "offline".
         origin = ws.headers.get("origin")
-        if not config.origin_allowed(origin):
-            log.warning("rejected WebSocket from origin %s", origin)
-            await ws.close(code=CLOSE_FORBIDDEN_ORIGIN)
-            return
         await ws.accept()
+        if not config.origin_allowed(origin):
+            log.warning("rejected WebSocket from origin %s (allow it with --allow-origin)", origin)
+            await ws.send_text(
+                json.dumps({"type": "error", "code": "forbidden_origin", "message": f"origin {origin} is not allowed"})
+            )
+            await ws.close(code=CLOSE_FORBIDDEN_ORIGIN, reason="origin not allowed")
+            return
         if not config.token_ok(ws.query_params.get("token")):
             await ws.send_text(json.dumps({"type": "error", "code": "unauthorized", "message": "missing or wrong token"}))
             await ws.close(code=CLOSE_UNAUTHORIZED, reason="unauthorized")

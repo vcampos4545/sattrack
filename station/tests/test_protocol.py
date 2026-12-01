@@ -186,10 +186,11 @@ def test_token_required_when_set(make_client):
 
 def test_origin_allowlist(make_client):
     tc = make_client(allowed_origins=("http://localhost:5173",))
-    with pytest.raises(WebSocketDisconnect) as closed:
-        with tc.websocket_connect("/ws", headers={"origin": "http://evil.example"}) as ws:
+    with tc.websocket_connect("/ws", headers={"origin": "http://evil.example"}) as ws:
+        assert recv_until(ws, "error")["code"] == "forbidden_origin"
+        with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
-    assert closed.value.code == 4403
+        assert closed.value.code == 4403
     with tc.websocket_connect("/ws?spectrum=0", headers={"origin": "http://localhost:5173"}) as ws:
         recv_until(ws, "hello")
     cors = tc.options(
