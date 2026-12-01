@@ -171,7 +171,7 @@ for a real dongle on macOS).
 cd station
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
-.venv/bin/python -m pytest              # spectrum math, settings, recording formats, protocol
+.venv/bin/python -m pytest              # spectrum, settings, recording formats, protocol, librtlsdr binding
 .venv/bin/sattrack-station --simulate   # then connect from `npm run dev`
 ```
 
