@@ -22,10 +22,11 @@ function ViewTabs({ view }: { view: AppView }) {
       type="button"
       onClick={() => setAppView(v)}
       aria-current={view === v ? 'page' : undefined}
+      aria-label={label}
       className={`flex items-center gap-1.5 border px-2 py-1 text-[11px] ${view === v ? 'border-line-strong bg-panel-raised text-ink' : 'border-transparent text-muted hover:text-ink'}`}
     >
       <Icon className="size-3.5" aria-hidden />
-      {label}
+      <span className="hidden sm:inline">{label}</span>
       {extra}
     </button>
   );
