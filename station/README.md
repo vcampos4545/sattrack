@@ -3,19 +3,23 @@
 A small service for the Raspberry Pi that holds the RTL-SDR. It owns the
 dongle, computes the spectrum on the Pi and streams it to the sattrack web
 app's **Station** view, and records raw IQ to the Pi's own disk. The browser
-only sends commands and draws; raw samples never cross the network while
-streaming.
+only sends commands, draws and plays audio; raw samples never cross the
+network while streaming.
 
 - Tuning, sample rate, gain (manual or AGC), PPM correction, bias-tee.
 - Spectrum computed on the Pi (windowed FFT, averaged, dBFS), sent as compact
   binary frames at a bounded rate (4 KiB per frame at FFT 2048).
+- FM demodulation on the Pi (wideband broadcast and narrowband) at any frequency
+  in the received band, streamed as 48 kHz mono PCM while someone listens.
 - Recording to cu8, cs16, cf32 or 16-bit stereo WAV (SatDump's `wav16`), each
   with a SigMF `.sigmf-meta` sidecar. SatDump-style file names.
-- A separate reader thread, spectrum thread and writer thread, so FFT work, a
-  slow SD card or a slow browser never make the reader miss samples.
+- A separate reader thread, spectrum thread, audio thread and writer thread, so
+  FFT work, demodulation, a slow SD card or a slow browser never make the
+  reader miss samples.
 - Several browsers can connect at once; they share one device state.
-- `--simulate` runs without hardware: noise plus test signals at 137.5,
-  137.62 and 137.9 MHz.
+- `--simulate` runs without hardware: noise plus test signals at 137.5, 137.62
+  and 137.9 MHz, and two FM stations to listen to: narrowband at 137.75 MHz
+  (1 kHz tone) and wideband at 138.2 MHz (440 Hz tone).
 
 The wire protocol is in [PROTOCOL.md](PROTOCOL.md).
 
@@ -140,6 +144,39 @@ The service retries the dongle every 3 seconds if it is unplugged or busy, so
 it can start before the dongle is ready. Stopping the service finishes and
 closes a running recording first.
 
+## Listening to FM
+
+In the Station view, set the listening frequency and press **Play audio**.
+
+- **Listening frequency (VFO).** It can be anywhere in the received band and is
+  separate from the center frequency. Click the spectrum or waterfall to set
+  it, or type it in "Listen at". The amber marker shows it, as wide as the
+  filter. **Shift+click centers the receiver instead**; the "Click sets" toggle
+  above the spectrum swaps the two, which is also how to center on a touch
+  screen. Dragging and the wheel move the center as before, and the listening
+  frequency stays put until it would leave the band.
+- **WFM** is for broadcast stations: 180 kHz filter, 15 kHz mono audio, 75 us
+  de-emphasis (the Americas and South Korea; elsewhere, where broadcasters use
+  50 us, treble is slightly dull). **NFM** is for NOAA APT, weather radio and
+  ham: 12.5 kHz filter, flat audio. Use about 36 kHz for NOAA APT.
+- **Bandwidth** is adjustable: 60 to 220 kHz in WFM, 3 to 60 kHz in NFM.
+- **Squelch** silences the audio while the level in the filter is below the
+  threshold; the current level is shown next to it.
+- Frequency, mode, bandwidth and squelch belong to the station, so every
+  browser hears the same thing. Volume and mute are per browser.
+- The browser keeps about 0.2 s of audio to ride out network jitter (0.4 s at
+  250 ksps, whose USB transfers are long). If the link stalls it buffers again,
+  and it skips ahead rather than stay late. Buffer, underruns and lost frames
+  are shown while playing.
+- An RTL-SDR has a spike exactly at its center frequency. For a weak signal,
+  tune the center 100 kHz or so away and listen off-center.
+
+**Secure pages.** Browsers allow the audio player (AudioWorklet) only on
+`https://` pages and on `http://localhost` / `http://127.0.0.1`. The station
+itself can be anywhere, but run SatTrack on the computer you listen on (its dev
+server or `npm run preview`); opened from another computer by IP address, all
+of the Station view works except audio, which says why.
+
 ## Recording notes
 
 - **Formats and size per second** at 1.024 Msps: cu8 2 MB/s, cs16 and WAV
@@ -171,7 +208,7 @@ for a real dongle on macOS).
 cd station
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
-.venv/bin/python -m pytest              # spectrum, settings, recording formats, protocol, librtlsdr binding
+.venv/bin/python -m pytest              # spectrum, demodulator, settings, recording formats, protocol, librtlsdr binding
 .venv/bin/sattrack-station --simulate   # then connect from `npm run dev`
 ```
 
@@ -181,9 +218,10 @@ Layout:
 sattrack_station/
   __main__.py   command line, starts uvicorn
   server.py     FastAPI app: HTTP routes, WebSocket, per-client send queues
-  station.py    shared state, reader and spectrum threads
+  station.py    shared state, reader, spectrum and audio threads
   settings.py   settings, limits, patch validation
   spectrum.py   FFT, dBFS scaling, binary frame encoding
+  demod.py      FM channel filter, demodulator, resampler, binary audio frame
   recording.py  formats, writer thread, SigMF sidecar, listing
   sources.py    real RTL-SDR source and the simulator
   rtlsdr.py     minimal ctypes binding for librtlsdr

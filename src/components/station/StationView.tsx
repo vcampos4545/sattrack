@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import { useStationStore } from '../../stores/station-store';
 import { ErrorBoundary } from '../layout/ErrorBoundary';
 import { Panel } from '../layout/Panel';
+import { AudioSection } from './AudioSection';
 import { ConnectionBar } from './ConnectionBar';
 import { CommitInput, controlClass } from './controls';
 import { RecordingsList } from './RecordingsList';
@@ -53,6 +54,35 @@ function RangeControls({ shown }: { shown: DbRange | null }) {
   );
 }
 
+const CLICK_LABEL = { listen: 'Listen', center: 'Center' } as const;
+
+/** What a click on the spectrum sets. The other choice is Shift+click, and this toggle is how touch screens reach it. */
+function ClickControls() {
+  const clickSets = useStationStore((s) => s.display.clickSets);
+  const setDisplay = useStationStore((s) => s.setDisplay);
+  const hasAudio = useStationStore((s) => s.capabilities?.audio != null);
+  if (!hasAudio) return null;
+  return (
+    <div className="flex items-center gap-1 text-[11px]" role="group" aria-label="Click sets">
+      <span className="hidden text-faint sm:inline">Click sets</span>
+      <div className="flex border border-line">
+        {(['listen', 'center'] as const).map((c) => (
+          <button
+            key={c}
+            type="button"
+            aria-pressed={clickSets === c}
+            onClick={() => setDisplay({ clickSets: c })}
+            title={c === 'listen' ? 'Click sets the listening frequency; Shift+click centers the receiver' : 'Click centers the receiver; Shift+click sets the listening frequency'}
+            className={`px-1.5 py-0.5 ${clickSets === c ? 'bg-panel-raised text-ink' : 'text-faint hover:text-ink'}`}
+          >
+            {CLICK_LABEL[c]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function CommandError() {
   const error = useStationStore((s) => s.commandError);
   const dismiss = useStationStore((s) => s.dismissError);
@@ -73,8 +103,8 @@ function SetupHelp() {
       <div className="max-w-xl space-y-3 text-[13px] leading-relaxed text-muted">
         <h2 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink">Ground station receiver</h2>
         <p>
-          Connect to the station service on the Raspberry Pi that holds the RTL-SDR. It computes the spectrum and records raw IQ
-          to the Pi's own disk; this page only controls it and shows the live spectrum. The rest of SatTrack works without it.
+          Connect to the station service on the Raspberry Pi that holds the RTL-SDR. It computes the spectrum, demodulates FM and
+          records raw IQ to the Pi's own disk; this page controls it, shows the live spectrum and plays the audio. The rest of SatTrack works without it.
         </p>
         <p>
           Enter the Pi's host name or IP above (port 8765 by default). To try it without hardware, run the simulator on this
@@ -112,13 +142,19 @@ export function StationView() {
       ) : (
         <>
           <div className={`grid min-h-[560px] grid-cols-1 gap-px lg:h-[calc(100vh-11rem)] lg:grid-cols-[minmax(0,1fr)_330px] ${phase === 'connected' ? '' : 'opacity-60'}`}>
-            <Panel title="Spectrum and waterfall" icon={AudioWaveform} actions={<RangeControls shown={shown} />} className="h-[70vh] lg:h-auto">
+            <Panel title="Spectrum and waterfall" icon={AudioWaveform} actions={
+                <div className="flex items-center gap-3 whitespace-nowrap">
+                  <ClickControls />
+                  <RangeControls shown={shown} />
+                </div>
+              } className="h-[70vh] lg:h-auto">
               <ErrorBoundary name="Spectrum and waterfall">
                 <SpectrumWaterfall shownRange={onRange} />
               </ErrorBoundary>
             </Panel>
             <Panel title="Receiver" icon={SlidersHorizontal} bodyClassName="overflow-y-auto">
               <TuningSection />
+              <AudioSection />
               <DeviceSection />
               <SpectrumSection />
               <RecordingSection />

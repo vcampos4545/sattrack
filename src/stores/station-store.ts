@@ -5,7 +5,8 @@
  *
  * Spectrum frames do not go through this store (they arrive up to 30 times a
  * second): canvases subscribe with `subscribeSpectrum`, which also tells the
- * station whether this browser wants frames at all.
+ * station whether this browser wants frames at all. Audio frames work the same
+ * way through `subscribeAudio` (used by `stores/station-audio-store.ts`).
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -14,6 +15,7 @@ import {
   normalizeHost,
   parseRecordingList,
   stationHttpBase,
+  type AudioFrame,
   type RecordingEntry,
   type RecordingStatus,
   type ServerMessage,
@@ -47,10 +49,17 @@ export interface StationDisplaySettings {
   tuneStepHz: number;
   /** Recording format id for the next recording. */
   recordFormat: string;
+  /** What a plain click on the spectrum sets; Shift+click does the other. */
+  clickSets: ClickTarget;
+  /** 0 to 1. */
+  audioVolume: number;
+  audioMuted: boolean;
 }
 
+export type ClickTarget = 'listen' | 'center';
+
 export const DEFAULT_CONNECTION: StationConnectionSettings = { host: '', port: DEFAULT_STATION_PORT, token: '', autoConnect: false };
-export const DEFAULT_DISPLAY: StationDisplaySettings = { autoRange: true, dbMin: -90, dbMax: -20, tuneStepHz: 10_000, recordFormat: 'cu8' };
+export const DEFAULT_DISPLAY: StationDisplaySettings = { autoRange: true, dbMin: -90, dbMax: -20, tuneStepHz: 10_000, recordFormat: 'cu8', clickSets: 'listen', audioVolume: 0.5, audioMuted: false };
 export const TUNE_STEPS_HZ = [1_000, 5_000, 10_000, 25_000, 100_000, 1_000_000];
 
 export type RecordingsState = 'idle' | 'loading' | 'ready' | 'error';
@@ -132,6 +141,7 @@ export function addressFrom(c: StationConnectionSettings): StationAddress | stri
 }
 
 const spectrumListeners = new Set<(frame: SpectrumFrame) => void>();
+const audioListeners = new Set<(frame: AudioFrame) => void>();
 
 let client: StationClient | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,6 +160,7 @@ function getClient(): StationClient {
       if (msg.type === 'recordings_changed') scheduleRefresh();
     },
     onFrame: (frame) => spectrumListeners.forEach((l) => l(frame)),
+    onAudio: (frame) => audioListeners.forEach((l) => l(frame)),
   });
   return client;
 }
@@ -170,6 +181,16 @@ export function subscribeSpectrum(listener: (frame: SpectrumFrame) => void): () 
   return () => {
     spectrumListeners.delete(listener);
     if (spectrumListeners.size === 0) getClient().setSpectrumWanted(false);
+  };
+}
+
+/** Receive demodulated audio. While at least one listener exists the station streams it. */
+export function subscribeAudio(listener: (frame: AudioFrame) => void): () => void {
+  audioListeners.add(listener);
+  getClient().setAudioWanted(true);
+  return () => {
+    audioListeners.delete(listener);
+    if (audioListeners.size === 0) getClient().setAudioWanted(false);
   };
 }
 
@@ -228,6 +249,9 @@ export function sanitizeStored(stored: unknown): { connection: StationConnection
       dbMax: Math.max(dbMax, dbMin + 1),
       tuneStepHz: TUNE_STEPS_HZ.includes(d.tuneStepHz as number) ? (d.tuneStepHz as number) : DEFAULT_DISPLAY.tuneStepHz,
       recordFormat: typeof d.recordFormat === 'string' && d.recordFormat ? d.recordFormat : DEFAULT_DISPLAY.recordFormat,
+      clickSets: d.clickSets === 'center' || d.clickSets === 'listen' ? d.clickSets : DEFAULT_DISPLAY.clickSets,
+      audioVolume: clampNum(d.audioVolume, 0, 1, DEFAULT_DISPLAY.audioVolume),
+      audioMuted: typeof d.audioMuted === 'boolean' ? d.audioMuted : DEFAULT_DISPLAY.audioMuted,
     },
   };
 }

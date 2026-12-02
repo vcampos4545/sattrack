@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decodeAudioFrame,
   decodeSpectrumFrame,
+  frameKind,
   normalizeHost,
   parseRecordingList,
   parseServerMessage,
@@ -8,7 +10,7 @@ import {
   settingsPatchToWire,
   stationWsUrl,
 } from '../../services/station/protocol';
-import { encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
+import { encodeAudioFrame, encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
 
 describe('spectrum frame decoding', () => {
   it('decodes header and int16 centi-dB bins', () => {
@@ -31,6 +33,44 @@ describe('spectrum frame decoding', () => {
   });
 });
 
+describe('audio frame decoding', () => {
+  it('decodes the header and 16-bit PCM', () => {
+    const buf = encodeAudioFrame({ pcm: [0, 16384, -32768], seq: 7, vfoFreqHz: 100.1e6, levelDb: -31.5 });
+    expect(frameKind(buf)).toBe(2);
+    const f = decodeAudioFrame(buf)!;
+    expect(f).toMatchObject({ seq: 7, vfoFreqHz: 100.1e6, levelDb: -31.5, sampleRateHz: 48_000, squelched: false });
+    expect(Array.from(f.samples)).toEqual([0, 0.5, -1]);
+  });
+
+  it('expands a squelched frame to silence', () => {
+    const f = decodeAudioFrame(encodeAudioFrame({ squelched: true, count: 5 }))!;
+    expect(f.squelched).toBe(true);
+    expect(Array.from(f.samples)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('rejects spectrum frames, other versions, truncated, empty and absurd frames', () => {
+    expect(decodeAudioFrame(encodeFrame({ db: [1, 2] }))).toBeNull();
+    expect(decodeSpectrumFrame(encodeAudioFrame({ pcm: [1, 2, 3, 4, 5, 6] }))).toBeNull();
+    expect(decodeAudioFrame(encodeAudioFrame({ pcm: [1], version: 2 }))).toBeNull();
+    expect(decodeAudioFrame(encodeAudioFrame({ pcm: [1, 2], count: 3 }))).toBeNull();
+    expect(decodeAudioFrame(encodeAudioFrame({}))).toBeNull();
+    expect(decodeAudioFrame(encodeAudioFrame({ squelched: true, count: 0xffffffff }))).toBeNull();
+    expect(decodeAudioFrame(new ArrayBuffer(10))).toBeNull();
+    expect(frameKind(new ArrayBuffer(0))).toBeNull();
+  });
+});
+
+describe('a station without audio', () => {
+  it('still says hello, with no audio capability and a centered VFO', () => {
+    const { vfo_freq_hz: _v, demod_mode: _m, demod_bandwidth_hz: _b, squelch_db: _s, ...settings } = WIRE_SETTINGS;
+    const { audio: _a, ...capabilities } = WIRE_HELLO.capabilities;
+    const msg = parseServerMessage(JSON.stringify({ ...WIRE_HELLO, settings, capabilities }));
+    if (msg?.type !== 'hello') throw new Error('no hello');
+    expect(msg.capabilities.audio).toBeNull();
+    expect(msg.settings).toMatchObject({ vfoFreqHz: 137_900_000, squelchDb: null });
+  });
+});
+
 describe('server messages', () => {
   it('parses hello into camelCase', () => {
     const msg = parseServerMessage(JSON.stringify(WIRE_HELLO));
@@ -46,7 +86,12 @@ describe('server messages', () => {
       fftSize: 2048,
       frameRateHz: 15,
       averaging: 4,
+      vfoFreqHz: 137_620_000,
+      demodMode: 'nfm',
+      demodBandwidthHz: 36_000,
+      squelchDb: null,
     });
+    expect(msg.capabilities.audio?.modes.map((m) => m.id)).toEqual(['wfm', 'nfm']);
     expect(msg.capabilities.formats.map((f) => f.id)).toEqual(['cu8', 'wav']);
     expect(msg.capabilities.sampleRateRangesHz[1]).toEqual([900001, 3200000]);
     expect(msg.device.gainsDb).toEqual([0, 33.8, 49.6]);

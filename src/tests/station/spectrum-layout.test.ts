@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampVfo,
+  parseBandwidthInput,
   autoRange,
   buildPalette,
   clampFreq,
@@ -175,5 +177,21 @@ describe('formatting', () => {
     expect(formatElapsed(42.9)).toBe('0:42');
     expect(formatElapsed(3729)).toBe('1:02:09');
     expect(recordingBytesPerSecond(2, 1_024_000)).toBe(2_048_000);
+  });
+});
+
+describe('listening frequency', () => {
+  it('keeps the whole filter inside the received band', () => {
+    expect(clampVfo(100.1e6, 100e6, 1.024e6, 180_000)).toBe(100.1e6);
+    expect(clampVfo(101e6, 100e6, 1.024e6, 180_000)).toBe(100e6 + 422_000);
+    expect(clampVfo(99e6, 100e6, 1.024e6, 12_500)).toBe(100e6 - 505_750);
+    expect(clampVfo(100.1e6, 100e6, 100_000, 180_000)).toBe(100e6); // no room at all
+  });
+
+  it('reads bandwidth in kHz unless a unit says otherwise', () => {
+    expect(parseBandwidthInput('12.5')).toBe(12_500);
+    expect(parseBandwidthInput('36kHz')).toBe(36_000);
+    expect(parseBandwidthInput('0.18 MHz')).toBe(180_000);
+    expect(parseBandwidthInput('wide')).toBeNull();
   });
 });

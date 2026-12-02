@@ -1,6 +1,6 @@
 /**
  * Station protocol (see station/PROTOCOL.md): message types, parsing and the
- * binary spectrum frame. Pure functions, no I/O.
+ * binary spectrum and audio frames. Pure functions, no I/O.
  *
  * The wire uses snake_case; everything here is converted to camelCase at the
  * boundary. Parsers never throw: malformed input returns null (or is
@@ -17,6 +17,8 @@ export const CLOSE_FORBIDDEN_ORIGIN = 4403;
 
 export type GainMode = 'manual' | 'auto';
 
+export type DemodMode = 'wfm' | 'nfm';
+
 export interface StationSettings {
   centerFreqHz: number;
   sampleRateHz: number;
@@ -27,6 +29,12 @@ export interface StationSettings {
   fftSize: number;
   frameRateHz: number;
   averaging: number;
+  /** FM listening frequency (VFO), absolute, inside the received band. */
+  vfoFreqHz: number;
+  demodMode: DemodMode;
+  demodBandwidthHz: number;
+  /** Channel level that opens the squelch, dBFS. Null: always open. */
+  squelchDb: number | null;
 }
 
 export type StationSettingsPatch = Partial<StationSettings>;
@@ -38,6 +46,19 @@ export interface RecordingFormatInfo {
   label: string;
 }
 
+export interface DemodModeInfo {
+  id: DemodMode;
+  label: string;
+  defaultBandwidthHz: number;
+  bandwidthRangeHz: [number, number];
+}
+
+export interface AudioCapabilities {
+  sampleRateHz: number;
+  squelchRangeDb: [number, number];
+  modes: DemodModeInfo[];
+}
+
 export interface StationCapabilities {
   sampleRatesHz: number[];
   sampleRateRangesHz: [number, number][];
@@ -47,6 +68,8 @@ export interface StationCapabilities {
   frameRateRangeHz: [number, number];
   averagingRange: [number, number];
   formats: RecordingFormatInfo[];
+  /** Null when the station is too old to demodulate. */
+  audio: AudioCapabilities | null;
 }
 
 export interface StationDevice {
@@ -86,6 +109,8 @@ export interface StationStatus {
   streaming: boolean;
   samplesTotal: number;
   clients: number;
+  /** IQ samples the demodulator skipped because the Pi could not keep up. Audio only. */
+  audioDroppedSamples: number;
   recording: RecordingStatus | null;
   disk: DiskStatus | null;
 }
@@ -147,6 +172,8 @@ const pair = (v: unknown, fallback: [number, number]): [number, number] => {
 };
 const msgId = (v: unknown): number | string | null => (typeof v === 'number' || typeof v === 'string' ? v : null);
 
+const isDemodMode = (v: unknown): v is DemodMode => v === 'wfm' || v === 'nfm';
+
 export function parseSettings(v: unknown): StationSettings | null {
   if (!isObj(v)) return null;
   const s = {
@@ -159,8 +186,12 @@ export function parseSettings(v: unknown): StationSettings | null {
     fftSize: num(v.fft_size),
     frameRateHz: num(v.frame_rate_hz),
     averaging: num(v.averaging),
+    // Missing on a station without audio (capabilities.audio is null then).
+    vfoFreqHz: num(v.vfo_freq_hz) ?? num(v.center_freq_hz),
+    demodMode: isDemodMode(v.demod_mode) ? v.demod_mode : 'nfm',
+    demodBandwidthHz: num(v.demod_bandwidth_hz) ?? 12_500,
   };
-  return Object.values(s).some((x) => x === null) ? null : (s as StationSettings);
+  return Object.values(s).some((x) => x === null) ? null : ({ ...s, squelchDb: num(v.squelch_db) } as StationSettings);
 }
 
 const WIRE_NAMES: Record<keyof StationSettings, string> = {
@@ -173,6 +204,10 @@ const WIRE_NAMES: Record<keyof StationSettings, string> = {
   fftSize: 'fft_size',
   frameRateHz: 'frame_rate_hz',
   averaging: 'averaging',
+  vfoFreqHz: 'vfo_freq_hz',
+  demodMode: 'demod_mode',
+  demodBandwidthHz: 'demod_bandwidth_hz',
+  squelchDb: 'squelch_db',
 };
 
 /** camelCase patch to the wire's `params` object. Undefined fields are left out. */
@@ -233,9 +268,26 @@ export function parseStatus(v: unknown): StationStatus | null {
     streaming: v.streaming === true,
     samplesTotal: num(v.samples_total) ?? 0,
     clients: num(v.clients) ?? 0,
+    audioDroppedSamples: isObj(v.audio) ? (num(v.audio.dropped_samples) ?? 0) : 0,
     recording: v.recording == null ? null : parseRecordingStatus(v.recording),
     disk: parseDisk(v.disk),
   };
+}
+
+function parseAudioCapabilities(v: unknown): AudioCapabilities | null {
+  if (!isObj(v) || v.encoding !== 's16le' || v.channels !== 1) return null;
+  const sampleRateHz = num(v.sample_rate_hz);
+  const modes = Array.isArray(v.modes)
+    ? v.modes.flatMap((m): DemodModeInfo[] => {
+        if (!isObj(m) || !isDemodMode(m.id)) return [];
+        const bandwidth = num(m.default_bandwidth_hz);
+        return bandwidth === null
+          ? []
+          : [{ id: m.id, label: str(m.label) ?? m.id, defaultBandwidthHz: bandwidth, bandwidthRangeHz: pair(m.bandwidth_range_hz, [bandwidth, bandwidth]) }];
+      })
+    : [];
+  if (sampleRateHz === null || sampleRateHz <= 0 || modes.length === 0) return null;
+  return { sampleRateHz, squelchRangeDb: pair(v.squelch_range_db, [-120, 0]), modes };
 }
 
 export function parseCapabilities(v: unknown): StationCapabilities | null {
@@ -256,6 +308,7 @@ export function parseCapabilities(v: unknown): StationCapabilities | null {
     frameRateRangeHz: pair(v.frame_rate_range_hz, [1, 30]),
     averagingRange: pair(v.averaging_range, [1, 32]),
     formats,
+    audio: parseAudioCapabilities(v.audio),
   };
 }
 
@@ -382,6 +435,51 @@ export function decodeSpectrumFrame(buf: ArrayBuffer): SpectrumFrame | null {
     fftSize: v.getUint32(32, true),
     db,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Binary audio frame
+
+export const FRAME_KIND_AUDIO = 2;
+export const AUDIO_HEADER_BYTES = 32;
+const FLAG_SQUELCHED = 1;
+
+export interface AudioFrame {
+  seq: number;
+  vfoFreqHz: number;
+  /** Mean power in the channel filter, dBFS. */
+  levelDb: number;
+  sampleRateHz: number;
+  /** The squelch is closed: `samples` is silence. */
+  squelched: boolean;
+  /** Mono, -1 to 1. */
+  samples: Float32Array<ArrayBuffer>;
+}
+
+/** What a binary message holds, by its first byte. */
+export function frameKind(buf: ArrayBuffer): number | null {
+  return buf.byteLength > 0 ? new Uint8Array(buf, 0, 1)[0]! : null;
+}
+
+/**
+ * Decode a binary audio frame: a 32-byte little-endian header, then signed
+ * 16-bit mono PCM. A squelched frame has no PCM and stands for silence of the
+ * same length. Returns null for anything that is not a well-formed version-1
+ * audio frame.
+ */
+export function decodeAudioFrame(buf: ArrayBuffer): AudioFrame | null {
+  if (buf.byteLength < AUDIO_HEADER_BYTES) return null;
+  const v = new DataView(buf);
+  if (v.getUint8(0) !== FRAME_KIND_AUDIO || v.getUint8(1) !== 1) return null;
+  const headerBytes = v.getUint16(2, true);
+  const sampleRateHz = v.getUint32(20, true);
+  const count = v.getUint32(24, true);
+  const squelched = (v.getUint8(28) & FLAG_SQUELCHED) !== 0;
+  if (headerBytes < AUDIO_HEADER_BYTES || sampleRateHz === 0 || count === 0 || count > sampleRateHz * 5) return null;
+  if (!squelched && headerBytes + count * 2 > buf.byteLength) return null;
+  const samples = new Float32Array(count);
+  if (!squelched) for (let i = 0; i < count; i++) samples[i] = v.getInt16(headerBytes + i * 2, true) / 32768;
+  return { seq: v.getUint32(4, true), vfoFreqHz: v.getFloat64(8, true), levelDb: v.getFloat32(16, true), sampleRateHz, squelched, samples };
 }
 
 // ---------------------------------------------------------------------------
