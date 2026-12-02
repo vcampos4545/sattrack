@@ -83,6 +83,40 @@ def test_errors_are_reported():
         dev.set_center_freq(137_900_000)
 
 
+@pytest.fixture
+def broken_find_library(monkeypatch):
+    """find_library raises as reported from a Pi on Python 3.11; library loading starts fresh, on Linux."""
+
+    def find_library(name):
+        raise FileNotFoundError(2, "No such file or directory", f"lib{name}.a".encode())
+
+    monkeypatch.setattr(rtlsdr.ctypes.util, "find_library", find_library)
+    monkeypatch.setattr(rtlsdr.sys, "platform", "linux")
+    monkeypatch.setattr(rtlsdr, "_lib", None)
+
+
+@pytest.mark.parametrize("installed", ["librtlsdr.so.2", "librtlsdr.so.0", "librtlsdr.so"])
+def test_find_library_error_falls_through_to_sonames(monkeypatch, broken_find_library, installed):
+    lib = FakeLib([])
+
+    def cdll(name):
+        if name != installed:
+            raise OSError(f"{name}: cannot open shared object file")
+        return lib
+
+    monkeypatch.setattr(rtlsdr.ctypes, "CDLL", cdll)
+    assert rtlsdr.load_library() is lib
+
+
+def test_find_library_error_keeps_install_advice(monkeypatch, broken_find_library):
+    def cdll(name):
+        raise OSError("cannot open shared object file")
+
+    monkeypatch.setattr(rtlsdr.ctypes, "CDLL", cdll)
+    with pytest.raises(RtlSdrError, match=r"librtlsdr not found.*librtlsdr\.so\.2.*librtlsdr\.so\.0.*librtlsdr\.so:"):
+        rtlsdr.load_library()
+
+
 def test_no_device_message():
     try:
         count = rtlsdr.device_count()
