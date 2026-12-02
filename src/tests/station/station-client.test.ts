@@ -10,8 +10,9 @@ import {
   type WebSocketLike,
 } from '../../services/station/station-client';
 import type { AudioFrame, ServerMessage, SpectrumFrame } from '../../services/station/protocol';
-import { applyServerMessage } from '../../stores/station-store';
-import { encodeAudioFrame, encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
+import { parseSchedule } from '../../services/station/schedule';
+import { applyServerMessage, clockOffset } from '../../stores/station-store';
+import { encodeAudioFrame, encodeFrame, WIRE_HELLO, WIRE_SCHEDULE, WIRE_SETTINGS } from './frame-fixture';
 
 class FakeSocket implements WebSocketLike {
   binaryType = 'blob';
@@ -225,6 +226,26 @@ describe('StationClient requests', () => {
   });
 });
 
+describe('StationClient schedule commands', () => {
+  it('sends wire messages and resolves with the new schedule', async () => {
+    const h = harness();
+    h.client.connect(ADDRESS);
+    h.last().receive(WIRE_HELLO);
+    const set = h.client.setSchedule({ enabled: true, observer: null });
+    void h.client.putScheduledSatellite(57166, { priority: 70, centerFreqHz: 137.1e6 }).catch(() => {});
+    void h.client.removeScheduledSatellite(57166).catch(() => {});
+    void h.client.setPassAction(57166, '2026-12-02T10:00:00.000Z', 'skip').catch(() => {});
+    expect(h.last().sent).toEqual([
+      { type: 'schedule_set', params: { enabled: true, observer: null }, id: 1 },
+      { type: 'schedule_satellite', satellite: { norad_id: 57166, priority: 70, center_freq_hz: 137.1e6 }, id: 2 },
+      { type: 'schedule_remove', norad_id: 57166, id: 3 },
+      { type: 'schedule_pass', norad_id: 57166, aos: '2026-12-02T10:00:00.000Z', action: 'skip', id: 4 },
+    ]);
+    h.last().receive({ type: 'ack', id: 1, schedule: WIRE_SCHEDULE });
+    await expect(set).resolves.toMatchObject({ schedule: { enabled: true, satellites: [{ noradId: 57166 }] } });
+  });
+});
+
 describe('StationClient spectrum', () => {
   it('subscribes on change and only delivers frames while wanted', () => {
     const h = harness();
@@ -293,7 +314,7 @@ describe('StationClient audio', () => {
 
 describe('applyServerMessage', () => {
   const status = { time: '', streaming: true, samplesTotal: 0, clients: 1, audioDroppedSamples: 0, recording: null, disk: null };
-  const rec = { name: 'a.cu8', format: 'cu8', centerFreqHz: 1, sampleRateHz: 1, startedAt: '', endedAt: null, elapsedS: 0, bytes: 0, samples: 0, droppedSamples: 0, stopReason: null, bufferedBytes: null };
+  const rec = { name: 'a.cu8', format: 'cu8', centerFreqHz: 1, sampleRateHz: 1, startedAt: '', endedAt: null, elapsedS: 0, bytes: 0, samples: 0, droppedSamples: 0, stopReason: null, bufferedBytes: null, pass: null };
 
   it('tracks the recording through start and stop', () => {
     const started = applyServerMessage({ status }, { type: 'recording_started', recording: rec });
@@ -306,5 +327,20 @@ describe('applyServerMessage', () => {
   it('surfaces unsolicited errors only', () => {
     expect(applyServerMessage({ status }, { type: 'error', id: null, code: 'x', message: 'boom', field: null })).toEqual({ commandError: 'boom' });
     expect(applyServerMessage({ status }, { type: 'error', id: 3, code: 'x', message: 'boom', field: null })).toEqual({});
+  });
+
+  it('mirrors the schedule from hello and updates', () => {
+    const schedule = parseSchedule(WIRE_SCHEDULE)!;
+    expect(applyServerMessage({ status }, { type: 'schedule', schedule })).toEqual({ schedule });
+  });
+});
+
+describe('clockOffset', () => {
+  it('ignores network delay and reports a real difference', () => {
+    const now = Date.parse('2026-12-02T12:00:00Z');
+    expect(clockOffset('2026-12-02T11:59:59.000Z', now)).toBe(0);
+    expect(clockOffset('2026-12-02T12:01:00.000Z', now)).toBe(60_000);
+    expect(clockOffset('', now)).toBeNull();
+    expect(clockOffset(undefined, now)).toBeNull();
   });
 });

@@ -13,6 +13,9 @@ network while streaming.
   in the received band, streamed as 48 kHz mono PCM while someone listens.
 - Recording to cu8, cs16, cf32 or 16-bit stereo WAV (SatDump's `wav16`), each
   with a SigMF `.sigmf-meta` sidecar. SatDump-style file names.
+- Automatic recording: the Pi predicts passes itself and records scheduled
+  satellites with no browser open (see
+  [Automatic recording](#automatic-recording)).
 - A separate reader thread, spectrum thread, audio thread and writer thread, so
   FFT work, demodulation, a slow SD card or a slow browser never make the
   reader miss samples.
@@ -86,8 +89,9 @@ python3 -m venv .venv
 .venv/bin/pip install .
 ```
 
-Pi OS points pip at [piwheels](https://www.piwheels.org/), so numpy installs
-as a prebuilt wheel.
+Pi OS points pip at [piwheels](https://www.piwheels.org/), so numpy and sgp4
+install as prebuilt wheels. After updating the repo, run `pip install .` again:
+a new version may need another package.
 
 ### 4. Run it
 
@@ -106,6 +110,7 @@ Useful options (`--help` lists all):
 | `--host` | `0.0.0.0` | Bind address. `127.0.0.1` for local only. |
 | `--port` | `8765` | Port. |
 | `--recordings-dir` | `~/sattrack-recordings` | Where recordings go. |
+| `--state-dir` | `~/.local/share/sattrack-station` | Where the schedule and cached orbital elements are kept. |
 | `--token` | `$SATTRACK_STATION_TOKEN` | Shared token clients must send. None means open. |
 | `--allow-origin` | `http://localhost:5173` and `:4173` (also `127.0.0.1`) | Web app origin allowed to connect. Repeat for more, `*` for any. |
 | `--min-free-mb` | `512` | Recording stops below this much free space and will not start under it. |
@@ -177,6 +182,43 @@ itself can be anywhere, but run SatTrack on the computer you listen on (its dev
 server or `npm run preview`); opened from another computer by IP address, all
 of the Station view works except audio, which says why.
 
+## Automatic recording
+
+Set it up in the Station view's **Automatic recording** panel. From then on the
+Pi does it alone: no browser needs to be open, and the schedule survives
+restarts and power cuts. A pass in progress when the service starts is recorded
+from there.
+
+1. **Station location.** "Use SatTrack's observer location" copies the one set
+   in the Tracking view.
+2. **Satellites.** Add from the catalog search or the Tracked list. Meteor-M2-x
+   start with the LRPT preset (137.9 MHz, 1.024 Msps, cu8, 33.8 dB, peak at
+   least 15 degrees); others start with the receiver's current tuning. Set frequency,
+   rate, format, gain or AGC, bias-tee, priority and minimum peak elevation per
+   satellite. If your LNA is powered by the bias-tee, turn it on here too.
+3. Turn the switch **on**. The list shows what will be recorded and, for passes
+   that will not be, why.
+
+What happens when things collide (details in
+[PROTOCOL.md](PROTOCOL.md#automatic-recording)):
+
+- **Two passes at once:** higher priority, then higher peak. A few seconds of
+  overlap at the horizon shorten the lower one instead of skipping it.
+- **You are tuned elsewhere or listening:** the pass retunes the receiver at its
+  start, locks the center frequency, and puts your settings back afterwards. The
+  panel counts down to it. *Skip* a pass to keep the receiver, or *Stop* it.
+- **You are recording:** the pass waits for you and records what is left. To let
+  passes win, choose "stop it and record the pass", or press *Take over* on one.
+
+Orbital elements come from CelesTrak, at most once per 2 hours per satellite
+(normally every 6 hours), and are cached, so the Pi keeps going offline. Their
+age is shown; after a week offline expect AOS to be some seconds off.
+
+The Pi's clock decides when passes start. Keep NTP on (the Pi OS default). The
+panel warns if the Pi's clock differs from your computer's. Disk: a 15 minute
+pass at 1.024 Msps in cu8 is about 1.8 GB, and nothing is deleted
+automatically.
+
 ## Recording notes
 
 - **Formats and size per second** at 1.024 Msps: cu8 2 MB/s, cs16 and WAV
@@ -201,6 +243,10 @@ of the Station view works except audio, which says why.
 
 ## Development
 
+Under `--simulate` the schedule works as on a real Pi: real time, real passes,
+simulated samples. Use another `--state-dir` to keep tests apart from a real
+schedule.
+
 The station also runs on macOS and Linux desktops (`brew install librtlsdr`
 for a real dongle on macOS).
 
@@ -208,7 +254,7 @@ for a real dongle on macOS).
 cd station
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
-.venv/bin/python -m pytest              # spectrum, demodulator, settings, recording formats, protocol, librtlsdr binding
+.venv/bin/python -m pytest              # spectrum, demodulator, settings, recording formats, protocol, librtlsdr binding, passes, schedule, elements
 .venv/bin/sattrack-station --simulate   # then connect from `npm run dev`
 ```
 
@@ -222,6 +268,11 @@ sattrack_station/
   settings.py   settings, limits, patch validation
   spectrum.py   FFT, dBFS scaling, binary frame encoding
   demod.py      FM channel filter, demodulator, resampler, binary audio frame
+  passes.py     SGP4 look angles, AOS / LOS search
+  elements.py   CelesTrak downloads and their cache
+  schedule.py   schedule settings, validation, conflict resolution (pure)
+  autorecord.py runs the schedule: starts and stops pass recordings
+  storage.py    atomic JSON state files
   recording.py  formats, writer thread, SigMF sidecar, listing
   sources.py    real RTL-SDR source and the simulator
   rtlsdr.py     minimal ctypes binding for librtlsdr

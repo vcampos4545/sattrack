@@ -7,6 +7,7 @@ import { AudioSection } from './AudioSection';
 import { ConnectionBar } from './ConnectionBar';
 import { CommitInput, controlClass } from './controls';
 import { RecordingsList } from './RecordingsList';
+import { SchedulePanel } from './SchedulePanel';
 import { SpectrumWaterfall } from './SpectrumWaterfall';
 import { DeviceSection, RecordingSection, SpectrumSection, TuningSection } from './StationControls';
 import type { DbRange } from './spectrum-layout';
@@ -160,6 +161,7 @@ export function StationView() {
               <RecordingSection />
             </Panel>
           </div>
+          <SchedulePanel />
           <RecordingsList />
         </>
       )}

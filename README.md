@@ -26,8 +26,8 @@ What it does:
 - **Time controls**: pause, step, speed, reverse, jump, back to live. Every
   view follows the simulation clock.
 - **Station view** for an RTL-SDR on a Raspberry Pi: live spectrum and
-  waterfall, tuning, gain, sample rate, FM audio, and raw IQ recording to the Pi's disk
-  with SigMF metadata (see [Station view](#station-view-rtl-sdr-on-a-raspberry-pi)).
+  waterfall, tuning, gain, sample rate, FM audio, raw IQ recording to the Pi's disk
+  with SigMF metadata, and unattended recording of scheduled passes (see [Station view](#station-view-rtl-sdr-on-a-raspberry-pi)).
 - **Settings, persistence, offline operation and error handling** (see
   [Settings and persistence](#settings-and-persistence) and
   [Data refresh, offline use and errors](#data-refresh-offline-use-and-errors)).
@@ -98,6 +98,7 @@ src/
     pass-search.ts     Serializable pass-search job (worker and main-thread fallback)
     pass-scheduler.ts  When to recompute passes; drives the worker
     station/protocol.ts       Station messages, spectrum and audio frame decoding, addresses (pure)
+    station/schedule.ts       Automatic recording schedule: types, parsing, presets (pure)
     station/station-client.ts Station WebSocket: reconnect, watchdog, request/ack, spectrum and audio subscription
     station/audio/            Audio playback: jitter buffer (pure), AudioWorklet, player
   data/places.json     Bundled place list (built by scripts/build-places.mjs)
@@ -476,10 +477,13 @@ azimuths, duration, `track: PassTrackSample[]`) and its `id`
 `port`, `token`, `autoConnect`) and `display` (color range, tuning step,
 recording format, what a click sets, volume and mute). Live, mirrored from the station: `phase` / `phaseInfo`,
 `capabilities`, `settings`, `device`, `status` (including the active
-recording and disk space), `recordings`, `lastStopped`, `commandError`.
+recording and disk space), `schedule`, `clockOffsetMs` (station clock minus
+this computer's), `recordings`, `lastStopped`, `commandError`.
 Actions: `connect(patch?)`, `disconnect()`, `retryNow()`,
 `updateSettings(patch)`, `startRecording()`, `stopRecording()`,
-`refreshRecordings()`, `deleteRecording(name)`, `setDisplay(patch)`.
+`refreshRecordings()`, `deleteRecording(name)`, `setDisplay(patch)`, and for
+the schedule `setSchedule(patch)`, `putScheduledSatellite(id, patch)`,
+`removeScheduledSatellite(id)`, `setPassAction(id, aos, action)`.
 Spectrum frames bypass the store: `subscribeSpectrum(listener)` delivers them
 and, while any listener exists, asks the station to stream them.
 `applyServerMessage` is the pure reducer for station messages. Audio frames work
@@ -692,10 +696,13 @@ the stores. Spec edge cases and where they are tested:
 | Station protocol and connection | `station/protocol` (spectrum and audio frame decoding, message parsing, addresses), `station/station-client` (backoff, refusals, watchdog, request/ack, spectrum and audio subscription) |
 | Station audio | `station/jitter-buffer` (start, underrun, stalls, clock drift, long frames), `station/station-audio-store` (play/stop, reconnect, lost frames, volume) |
 | Spectrum and waterfall mapping | `station/spectrum-layout` (frequency and dB to pixels, peak-keeping resampling, retuned history, ticks, auto range, palette, tuning input) |
+| Automatic recording | `station/schedule` (parsing, commands, presets, countdowns), `station/station-client` (schedule commands, clock difference) |
 
 The Pi station has its own pytest suite (`cd station && .venv/bin/python -m
 pytest`): spectrum math, settings validation, every recording format
-round-tripped with its SigMF sidecar, and the WebSocket and HTTP protocol
+round-tripped with its SigMF sidecar, pass prediction against this app's own,
+conflict resolution, the schedule running through passes and restarts,
+CelesTrak refresh rules, and the WebSocket and HTTP protocol
 against the simulated SDR. See [station/README.md](station/README.md#development).
 
 **End-to-end smoke tests** (`npm run test:e2e`, Playwright, `e2e/`). They run
@@ -716,7 +723,7 @@ the production build in Chromium with software WebGL and check that:
   (started on a free port by the test): connect, spectrum frames drawn,
   preset, typed and Shift+click tuning, FM audio (the tone that reaches the
   speakers, in both modes, mute and squelch), a cu8 recording listed with its download
-  link, two-click delete, and reconnecting after the station restarts. These
+  link, two-click delete, a scheduled pass recorded by itself until LOS, and reconnecting after the station restarts. These
   tests are skipped when `station/.venv` does not exist (see
   [station/README.md](station/README.md#development)).
 
@@ -793,10 +800,23 @@ The rest of SatTrack works the same with no station.
   samples written, dropped samples if the disk falls behind, and why the last
   recording stopped (for example "disk nearly full"). The station stops by
   itself before the disk fills.
-- **Recordings list.** What is on the Pi, newest first: start time, frequency,
+- **Automatic recording.** The Pi records scheduled satellites with no browser
+  open: it predicts the passes itself from CelesTrak elements and keeps the
+  schedule across restarts. The panel has an on/off switch, the station
+  location (taken from SatTrack's observer on request), per-satellite settings
+  with a Meteor-M LRPT preset, what is being recorded with a countdown to LOS,
+  and the upcoming passes with their outcome: overlaps go to the higher
+  priority, then the higher peak, and skipped passes say why. A pass retunes
+  the receiver and puts your settings back; it waits for a manual recording
+  unless told to take over. Skip, stop or take over any single pass. Rules in
+  [station/README.md](station/README.md#automatic-recording).
+- **Recordings list.** What is on the Pi, newest first: start time, source
+  (manual or the satellite of an automatic recording), frequency,
   rate, format, gain, duration, size and notes (retuned, dropped samples,
   stopped early). Download the data or the `.sigmf-meta` file; delete asks for
   a second click.
+
+![Automatic recording panel: METEOR-M2 4 being recorded with a countdown to LOS, per-satellite settings, and upcoming passes with skipped ones and why](docs/screenshots/station-schedule.jpg)
 
 Code: `components/station/` (view and canvas), `services/station/` (protocol
 client and audio playback), `stores/station-store.ts`,

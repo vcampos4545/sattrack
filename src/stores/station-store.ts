@@ -27,7 +27,8 @@ import {
   type StationSettingsPatch,
   type StationStatus,
 } from '../services/station/protocol';
-import { StationClient, type PhaseInfo, type StationPhase } from '../services/station/station-client';
+import { StationClient, type Ack, type PhaseInfo, type StationPhase } from '../services/station/station-client';
+import type { PassAction, SatelliteSettings, SchedulePatch, ScheduleState } from '../services/station/schedule';
 import { PERSIST_KEYS, safeLocalStorage } from '../services/storage';
 
 export interface StationConnectionSettings {
@@ -75,6 +76,10 @@ export interface StationState {
   settings: StationSettings | null;
   device: StationDevice | null;
   status: StationStatus | null;
+  /** Automatic recording schedule, null when the station has none (older version). */
+  schedule: ScheduleState | null;
+  /** Station clock minus this computer's clock, ms. */
+  clockOffsetMs: number;
   /** The most recent recording that stopped this session, with its stop reason. */
   lastStopped: RecordingStatus | null;
   recordings: RecordingEntry[];
@@ -93,6 +98,10 @@ export interface StationState {
   stopRecording(): Promise<boolean>;
   refreshRecordings(): Promise<void>;
   deleteRecording(name: string): Promise<boolean>;
+  setSchedule(patch: SchedulePatch): Promise<boolean>;
+  putScheduledSatellite(noradId: number, patch: Partial<SatelliteSettings>): Promise<boolean>;
+  removeScheduledSatellite(noradId: number): Promise<boolean>;
+  setPassAction(noradId: number, aos: string, action: PassAction): Promise<boolean>;
   setDisplay(patch: Partial<StationDisplaySettings>): void;
   dismissError(): void;
 }
@@ -103,6 +112,7 @@ const LIVE_RESET = {
   settings: null,
   device: null,
   status: null,
+  schedule: null,
 } satisfies Partial<StationState>;
 
 /**
@@ -112,13 +122,15 @@ const LIVE_RESET = {
 export function applyServerMessage(state: Pick<StationState, 'status'>, msg: ServerMessage): Partial<StationState> {
   switch (msg.type) {
     case 'hello':
-      return { server: msg.server, capabilities: msg.capabilities, settings: msg.settings, device: msg.device, status: msg.status };
+      return { server: msg.server, capabilities: msg.capabilities, settings: msg.settings, device: msg.device, status: msg.status, schedule: msg.schedule };
     case 'settings':
       return { settings: msg.settings };
     case 'device':
       return { device: msg.device };
     case 'status':
       return { status: msg.status };
+    case 'schedule':
+      return { schedule: msg.schedule };
     case 'recording_started':
       return { status: state.status ? { ...state.status, recording: msg.recording } : state.status, lastStopped: null };
     case 'recording_stopped':
@@ -157,6 +169,10 @@ function getClient(): StationClient {
     },
     onMessage: (msg) => {
       useStationStore.setState((s) => applyServerMessage(s, msg));
+      if (msg.type === 'status' || msg.type === 'hello') {
+        const offset = clockOffset(msg.type === 'hello' ? msg.status?.time : msg.status.time, Date.now());
+        if (offset !== null) useStationStore.setState({ clockOffsetMs: offset });
+      }
       if (msg.type === 'recordings_changed') scheduleRefresh();
     },
     onFrame: (frame) => spectrumListeners.forEach((l) => l(frame)),
@@ -192,6 +208,25 @@ export function subscribeAudio(listener: (frame: AudioFrame) => void): () => voi
     audioListeners.delete(listener);
     if (audioListeners.size === 0) getClient().setAudioWanted(false);
   };
+}
+
+/** Station clock minus ours. Under 2 s is network delay, not a clock difference. */
+export function clockOffset(stationTime: string | undefined, nowMs: number): number | null {
+  const t = Date.parse(stationTime ?? '');
+  if (Number.isNaN(t)) return null;
+  return Math.abs(t - nowMs) < 2000 ? 0 : t - nowMs;
+}
+
+/** Run a schedule command: takes the new state from its ack, reports a failure as `commandError`. */
+async function scheduleCommand(send: (c: StationClient) => Promise<Ack>): Promise<boolean> {
+  try {
+    const ack = await send(getClient());
+    useStationStore.setState({ commandError: null, ...(ack.schedule ? { schedule: ack.schedule } : {}) });
+    return true;
+  } catch (err) {
+    useStationStore.setState({ commandError: `Schedule not changed: ${errorText(err)}` });
+    return false;
+  }
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -264,6 +299,7 @@ export const useStationStore = create<StationState>()(
       phase: 'idle',
       phaseInfo: { attempt: 0, retryAtMs: null, detail: null },
       ...LIVE_RESET,
+      clockOffsetMs: 0,
       lastStopped: null,
       recordings: [],
       recordingsState: 'idle',
@@ -353,6 +389,11 @@ export const useStationStore = create<StationState>()(
           return false;
         }
       },
+
+      setSchedule: (patch) => scheduleCommand((c) => c.setSchedule(patch)),
+      putScheduledSatellite: (noradId, patch) => scheduleCommand((c) => c.putScheduledSatellite(noradId, patch)),
+      removeScheduledSatellite: (noradId) => scheduleCommand((c) => c.removeScheduledSatellite(noradId)),
+      setPassAction: (noradId, aos, action) => scheduleCommand((c) => c.setPassAction(noradId, aos, action)),
 
       setDisplay: (patch) => set((s) => ({ display: sanitizeStored({ display: { ...s.display, ...patch } }).display })),
 

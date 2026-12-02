@@ -29,7 +29,7 @@ import numpy as np
 
 from .demod import FmDemodulator, encode_audio_frame
 from .recording import Recorder, utc_iso
-from .settings import StationSettings, apply_patch, nearest_gain
+from .settings import SettingsError, StationSettings, apply_patch, nearest_gain
 from .sources import DeviceInfo, SdrSource
 from .spectrum import cu8_to_complex, encode_frame, power_spectrum_db
 
@@ -162,6 +162,9 @@ class Station:
         self.on_frame: Callable[[bytes], None] = lambda f: None
         self.on_audio: Callable[[bytes], None] = lambda f: None
         self.wants_spectrum: Callable[[], bool] = lambda: True
+        self.on_recording_stopped: Callable[[dict[str, Any]], None] = lambda status: None
+        #: While set, why clients may not retune (an automatic recording is running).
+        self.tuning_lock: str | None = None
 
     # --- state -------------------------------------------------------------
 
@@ -199,10 +202,16 @@ class Station:
         """Demodulate only while a client listens."""
         self._audio_queue.set_enabled(on)
 
-    def update(self, patch: dict[str, Any]) -> StationSettings:
-        """Validate and apply a settings patch. Raises SettingsError or the device's error."""
+    def update(self, patch: dict[str, Any], *, automatic: bool = False) -> StationSettings:
+        """Validate and apply a settings patch. Raises SettingsError or the device's error.
+
+        ``automatic``: from the schedule, which is not bound by its own tuning lock.
+        """
         with self._lock:
             old = self._settings
+            lock = self.tuning_lock
+            if lock and not automatic and isinstance(patch, dict) and patch.get("center_freq_hz", old.center_freq_hz) != old.center_freq_hz:
+                raise SettingsError("center_freq_hz", lock)
             gains = self._device.gains_db if self._device else []
             new = apply_patch(old, patch, gains_db=gains, recording=self.recorder.active)
             if new == old:
@@ -223,15 +232,40 @@ class Station:
         self._emit({"type": "settings", "settings": new.to_json()})
         return new
 
-    def start_recording(self, fmt: str) -> dict[str, Any]:
+    def start_recording(self, fmt: str, pass_info: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
             if self._device is None:
                 raise RuntimeError("the SDR is not connected")
             hw = f"{self._device.name} ({self._device.tuner})"
-            status = self.recorder.start(fmt, self._settings, hw)
+            status = self.recorder.start(fmt, self._settings, hw, pass_info)
         self._emit({"type": "recording_started", "recording": status})
         self._emit({"type": "recordings_changed"})
         return status
+
+    def start_pass_recording(
+        self, fmt: str, patch: dict[str, Any], pass_info: dict[str, Any], lock: str
+    ) -> tuple[StationSettings, StationSettings, dict[str, Any]]:
+        """Apply a pass's settings, lock tuning and record, as one step no client can get between.
+
+        Returns the settings before and after, and the recording status. On
+        failure nothing stays changed.
+        """
+        with self._lock:
+            if self._device is None:
+                raise RuntimeError("the SDR is not connected")
+            if self.recorder.active:
+                raise RuntimeError("a recording is already running")
+            before = self._settings
+            applied = self.update(patch, automatic=True)
+            try:
+                status = self.start_recording(fmt, pass_info)
+            except Exception:
+                undo = {k: v for k, v in before.to_json().items() if applied.to_json()[k] != v}
+                if undo:
+                    self.update(undo, automatic=True)
+                raise
+            self.tuning_lock = lock
+        return before, applied, status
 
     def stop_recording(self, reason: str = "stopped by user") -> dict[str, Any] | None:
         if not self.recorder.active:
@@ -239,6 +273,7 @@ class Station:
         return self.recorder.stop(reason)
 
     def _recording_stopped(self, status: dict[str, Any]) -> None:
+        self.on_recording_stopped(status)
         self._emit({"type": "recording_stopped", "recording": status})
         self._emit({"type": "recordings_changed"})
 

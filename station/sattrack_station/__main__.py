@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 
 from . import __version__
+from .autorecord import AutoRecorder
+from .elements import ElementsStore
 from .recording import Recorder
 from .server import DEFAULT_ORIGINS, ServerConfig, create_app
 from .settings import SettingsError, StationSettings, apply_patch
@@ -30,6 +32,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("SATTRACK_STATION_RECORDINGS", Path.home() / "sattrack-recordings")),
         help="where recordings are written (default ~/sattrack-recordings)",
+    )
+    p.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("SATTRACK_STATION_STATE", Path.home() / ".local" / "share" / "sattrack-station")),
+        help="where the schedule and cached orbital elements are kept (default ~/.local/share/sattrack-station)",
     )
     p.add_argument(
         "--token",
@@ -73,8 +81,10 @@ def main(argv: list[str] | None = None) -> None:
         max_buffer_bytes=args.buffer_mb * 1024**2,
     )
     station = Station(source, recorder, settings)
+    state_dir = args.state_dir.expanduser()
+    auto = AutoRecorder(station, ElementsStore(state_dir / "elements.json"), state_dir / "schedule.json")
     origins = tuple(args.allow_origin) if args.allow_origin else DEFAULT_ORIGINS
-    app = create_app(station, ServerConfig(token=args.token, allowed_origins=origins))
+    app = create_app(station, ServerConfig(token=args.token, allowed_origins=origins), auto=auto)
     log = logging.getLogger("sattrack_station")
     log.info(
         "sattrack-station %s on %s:%d (%s), recordings in %s, token %s",
