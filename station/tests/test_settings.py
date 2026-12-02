@@ -64,3 +64,44 @@ def test_nearest_gain():
     assert nearest_gain(40, GAINS) == 33.8
     assert nearest_gain(45, GAINS) == 49.6
     assert nearest_gain(12, []) == 12
+
+
+def test_mode_change_resets_bandwidth_unless_given():
+    s = patch({"demod_mode": "wfm"})
+    assert s.demod_bandwidth_hz == 180_000
+    assert patch({"demod_mode": "nfm"}, s).demod_bandwidth_hz == 12_500
+    assert patch({"demod_mode": "nfm", "demod_bandwidth_hz": 36_000}, s).demod_bandwidth_hz == 36_000
+    assert patch({"demod_mode": "wfm"}, patch({"demod_bandwidth_hz": 150_000}, s)).demod_bandwidth_hz == 150_000
+
+
+@pytest.mark.parametrize(
+    "p, field",
+    [
+        ({"demod_mode": "am"}, "demod_mode"),
+        ({"demod_bandwidth_hz": 180_000}, "demod_bandwidth_hz"),  # too wide for NFM
+        ({"demod_mode": "wfm", "demod_bandwidth_hz": 10_000}, "demod_bandwidth_hz"),
+        ({"vfo_freq_hz": 139e6}, "vfo_freq_hz"),
+        ({"vfo_freq_hz": 137.9e6 + 510_000}, "vfo_freq_hz"),  # the filter sticks out of the band
+        ({"vfo_freq_hz": None}, "vfo_freq_hz"),
+        ({"squelch_db": 5}, "squelch_db"),
+        ({"squelch_db": "off"}, "squelch_db"),
+    ],
+)
+def test_invalid_demod_settings_are_rejected(p, field):
+    with pytest.raises(SettingsError) as err:
+        patch(p)
+    assert err.value.field == field
+
+
+def test_vfo_stays_put_while_it_fits_and_follows_otherwise():
+    s = patch({"vfo_freq_hz": 137.62e6})
+    assert patch({"center_freq_hz": 137.8e6}, s).vfo_freq_hz == 137_620_000
+    # Retuned away altogether: back to the center.
+    assert patch({"center_freq_hz": 100e6}, s).vfo_freq_hz == 100_000_000
+    # A wider filter pushes it in from the edge.
+    edge = patch({"vfo_freq_hz": 137.9e6 + 500_000})
+    assert patch({"demod_mode": "wfm"}, edge).vfo_freq_hz == 137_900_000 + (1_024_000 - 180_000) // 2
+    # A lower sample rate that leaves it outside: back to the center.
+    assert patch({"sample_rate_hz": 250_000}, edge).vfo_freq_hz == 137_900_000
+    assert patch({"squelch_db": -60}).squelch_db == -60
+    assert patch({"squelch_db": None}, patch({"squelch_db": -60})).squelch_db is None

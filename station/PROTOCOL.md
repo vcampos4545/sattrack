@@ -1,7 +1,8 @@
 # sattrack station protocol, version 1
 
 The station is an HTTP server with one WebSocket endpoint. The WebSocket
-carries control commands, status and binary spectrum frames. Plain HTTP lists,
+carries control commands, status, binary spectrum frames and demodulated FM
+audio. Plain HTTP lists,
 downloads and deletes recordings. Raw IQ never goes over the network while
 streaming; it only leaves the Pi when you download a finished recording.
 
@@ -83,8 +84,9 @@ Connect to `/ws`. Query parameters:
 - `spectrum=0`: do not send spectrum frames until the client subscribes.
   Default `1`.
 
-Text messages are JSON objects with a `type`. Binary messages are spectrum
-frames. Client messages larger than 16 KiB are refused.
+Text messages are JSON objects with a `type`. Binary messages are spectrum or
+audio frames, told apart by their first byte; ignore kinds you do not know.
+Audio is never sent until a client subscribes to it. Client messages larger than 16 KiB are refused.
 
 ### Connection refusals
 
@@ -121,7 +123,17 @@ only as close code 1006, which looks the same as "station offline".
       {"id": "cs16", "extension": ".cs16", "bytes_per_sample": 4, "label": "cs16: 16-bit signed I/Q"},
       {"id": "cf32", "extension": ".cf32", "bytes_per_sample": 8, "label": "cf32: 32-bit float I/Q"},
       {"id": "wav", "extension": ".wav", "bytes_per_sample": 4, "label": "WAV: 16-bit stereo I/Q (SatDump wav16)"}
-    ]
+    ],
+    "audio": {
+      "sample_rate_hz": 48000,
+      "encoding": "s16le",
+      "channels": 1,
+      "squelch_range_db": [-120.0, 0.0],
+      "modes": [
+        {"id": "wfm", "label": "Wideband FM (broadcast)", "default_bandwidth_hz": 180000, "bandwidth_range_hz": [60000, 220000]},
+        {"id": "nfm", "label": "Narrowband FM", "default_bandwidth_hz": 12500, "bandwidth_range_hz": [3000, 60000]}
+      ]
+    }
   },
   "settings": Settings,
   "device": Device,
@@ -129,7 +141,9 @@ only as close code 1006, which looks the same as "station offline".
 }
 ```
 
-A client must check `protocol` and stop if it does not support it.
+A client must check `protocol` and stop if it does not support it. `audio` was
+added within protocol 1: a station without it has no `capabilities.audio` and
+none of the FM settings below, and refuses an audio subscription.
 
 **Settings** (the shared state; also sent alone as `{"type": "settings", "settings": Settings}` whenever any client changes it, or when the device reopens):
 
@@ -143,7 +157,11 @@ A client must check `protocol` and stop if it does not support it.
   "bias_tee": false,
   "fft_size": 2048,
   "frame_rate_hz": 15.0,
-  "averaging": 4
+  "averaging": 4,
+  "vfo_freq_hz": 137900000,
+  "demod_mode": "nfm",
+  "demod_bandwidth_hz": 12500,
+  "squelch_db": null
 }
 ```
 
@@ -151,6 +169,19 @@ A client must check `protocol` and stop if it does not support it.
   RTL2832's digital AGC stays off). `gain_db` is snapped to the nearest value
   in the device's gain list.
 - `averaging`: FFTs averaged (mean of power) into each frame.
+- `vfo_freq_hz`: the frequency to demodulate, absolute. The whole filter
+  (`vfo_freq_hz` +/- half of `demod_bandwidth_hz`) must lie inside the received
+  band; a `set` that asks for anything else is an error. When another change
+  (center, sample rate, mode, bandwidth) leaves it outside, it moves to the
+  nearest place that fits, or to the center if a retune left the VFO itself
+  outside the band. Otherwise it stays at its frequency while the center moves.
+- `demod_mode`: `"wfm"` (broadcast: 15 kHz audio, 75 us de-emphasis, mono) or
+  `"nfm"` (flat audio up to half the bandwidth, at most 15 kHz).
+- `demod_bandwidth_hz`: channel filter width, within the mode's
+  `bandwidth_range_hz`. Changing `demod_mode` without it sets the mode's
+  default.
+- `squelch_db`: channel level in dBFS that opens the squelch, or `null` for
+  always open. It closes 2 dB lower.
 
 **Device** (also `{"type": "device", "device": Device}` when it changes):
 
@@ -179,12 +210,16 @@ seconds.
   "time": "2026-12-01T16:04:57.273Z",
   "streaming": true,
   "samples_total": 2048000,
+  "audio": {"dropped_samples": 0},
   "recording": RecordingStatus or null,
   "disk": Disk
 }
 ```
 
 `streaming` is true while samples arrived in the last 1.5 s.
+`audio.dropped_samples` counts IQ samples the demodulator skipped because the
+Pi could not keep up, since a client last started listening. It never affects
+recordings.
 
 **RecordingStatus**:
 
@@ -237,7 +272,7 @@ Every request may carry an `id` (number or string), echoed in its `ack` or
 | `{"type": "set", "id": 1, "params": {"center_freq_hz": 137100000}}` | Change any subset of Settings. Validated as a whole: if one field is invalid nothing changes. `sample_rate_hz` cannot change while recording. |
 | `{"type": "record_start", "id": 2, "format": "cu8"}` | Start recording in `cu8`, `cs16`, `cf32` or `wav`. Fails if already recording, the SDR is not connected, or free space is below the minimum. |
 | `{"type": "record_stop", "id": 3}` | Stop. The ack comes after the file and sidecar are complete. |
-| `{"type": "subscribe", "id": 4, "spectrum": false}` | Turn spectrum frames on or off for this client. |
+| `{"type": "subscribe", "id": 4, "spectrum": false, "audio": true}` | Turn spectrum frames or audio on or off for this client. Either field alone leaves the other as it is. |
 | `{"type": "ping", "id": 5}` | Answered with `pong`. |
 
 Retuning during a recording is allowed: the sidecar gets a new capture
@@ -272,6 +307,38 @@ only while at least one client wants them. Each client has a one-frame slot:
 a slow client gets the newest frame and skips the rest, so it never delays
 other clients or the SDR. Frame size is `40 + 2 * fft_size` bytes: 4 KiB at
 FFT 2048, so about 60 KB/s at 15 fps.
+
+### Audio frames (binary)
+
+Little-endian. A 32-byte header, then `sample_count` signed 16-bit mono PCM
+samples.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | kind, `2` = audio |
+| 1 | u8 | version, `1` |
+| 2 | u16 | header bytes (`32`; samples start here) |
+| 4 | u32 | sequence number |
+| 8 | f64 | frequency demodulated, Hz |
+| 16 | f32 | mean power in the channel filter, dBFS |
+| 20 | u32 | sample rate, Hz (`48000`) |
+| 24 | u32 | sample count |
+| 28 | u8 | flags: bit 0 = squelched |
+| 29 | u8[3] | reserved |
+| 32 | i16[sample count] | PCM; absent when squelched |
+
+A squelched frame is the header alone and stands for `sample_count` samples of
+silence, so the playback clock keeps running. Full scale is a deviation of half
+the filter bandwidth. Level uses the spectrum's scale: a full-scale complex
+tone reads 0 dBFS.
+
+There is one demodulator, shared like the rest of the settings. It runs only
+while at least one client is subscribed, in its own thread behind a queue of
+one second: if it cannot keep up it skips the oldest samples, and neither the
+spectrum nor a recording notices. A frame covers one USB transfer: 64 ms at
+1.024 Msps, 27 ms at 2.4 Msps, 262 ms at 250 ksps. Audio takes about 96 KB/s
+(768 kbit/s), less while squelched. Each client may have 16 frames waiting;
+past that the oldest are dropped, which shows as a gap in the sequence numbers.
 
 ## Recordings on disk
 

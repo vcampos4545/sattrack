@@ -205,6 +205,17 @@ export function clampFreq(hz: number, range: [number, number]): number {
   return Math.min(range[1], Math.max(range[0], hz));
 }
 
+/** Nearest listening frequency to `hz` whose filter lies inside the received band (the station refuses others). */
+export function clampVfo(hz: number, centerHz: number, sampleRateHz: number, bandwidthHz: number): number {
+  const room = Math.max(0, Math.floor((sampleRateHz - bandwidthHz) / 2));
+  return Math.round(clampFreq(hz, [centerHz - room, centerHz + room]));
+}
+
+/** Filter bandwidth as typed: plain numbers are kHz, units are honored. Returns Hz, or null if unreadable. */
+export function parseBandwidthInput(text: string): number | null {
+  return parseFrequencyInput(/[a-z]/i.test(text) ? text : `${text} kHz`);
+}
+
 /** New center after dragging the display by `dxPx`: dragging right moves the band right, so the center goes down. */
 export function dragCenter(startCenterHz: number, dxPx: number, spanHz: number, width: number): number {
   return startCenterHz - (dxPx / width) * spanHz;

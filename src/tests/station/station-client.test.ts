@@ -9,9 +9,9 @@ import {
   type StationPhase,
   type WebSocketLike,
 } from '../../services/station/station-client';
-import type { ServerMessage, SpectrumFrame } from '../../services/station/protocol';
+import type { AudioFrame, ServerMessage, SpectrumFrame } from '../../services/station/protocol';
 import { applyServerMessage } from '../../stores/station-store';
-import { encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
+import { encodeAudioFrame, encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
 
 class FakeSocket implements WebSocketLike {
   binaryType = 'blob';
@@ -46,11 +46,13 @@ function harness() {
   const phases: { phase: StationPhase; info: PhaseInfo }[] = [];
   const messages: ServerMessage[] = [];
   const frames: SpectrumFrame[] = [];
+  const audio: AudioFrame[] = [];
   const client = new StationClient(
     {
       onPhase: (phase, info) => phases.push({ phase, info }),
       onMessage: (m) => messages.push(m),
       onFrame: (f) => frames.push(f),
+      onAudio: (f) => audio.push(f),
     },
     {
       createSocket: (url) => {
@@ -80,7 +82,7 @@ function harness() {
   };
   const last = () => sockets[sockets.length - 1]!;
   const phase = () => phases[phases.length - 1]!;
-  return { client, sockets, phases, messages, frames, advance, last, phase };
+  return { client, sockets, phases, messages, frames, audio, advance, last, phase };
 }
 
 const ADDRESS = { host: 'pi.local', port: 8765, token: 'tok' };
@@ -249,8 +251,48 @@ describe('StationClient spectrum', () => {
   });
 });
 
+describe('StationClient audio', () => {
+  it('subscribes on demand, separates audio from spectrum, and stops delivering when unwanted', () => {
+    const h = harness();
+    h.client.connect(ADDRESS);
+    h.last().receive(WIRE_HELLO);
+    expect(h.last().sent).toEqual([]);
+    h.last().receive(encodeAudioFrame({ pcm: [1] }));
+    expect(h.audio).toHaveLength(0);
+
+    h.client.setAudioWanted(true);
+    expect(h.last().sent.at(-1)).toEqual({ type: 'subscribe', audio: true });
+    h.last().receive(encodeAudioFrame({ pcm: [1, 2], seq: 3 }));
+    h.last().receive(encodeFrame({ db: [1, 2] })); // spectrum is not subscribed
+    h.last().receive(encodeAudioFrame({ pcm: [1], count: 9 })); // truncated
+    expect(h.audio.map((a) => a.seq)).toEqual([3]);
+    expect(h.frames).toHaveLength(0);
+
+    h.client.setAudioWanted(false);
+    expect(h.last().sent.at(-1)).toEqual({ type: 'subscribe', audio: false });
+    h.last().receive(encodeAudioFrame({ pcm: [1] }));
+    expect(h.audio).toHaveLength(1);
+  });
+
+  it('asks again after a reconnect, but not from a station without audio', () => {
+    const h = harness();
+    h.client.connect(ADDRESS);
+    h.last().receive(WIRE_HELLO);
+    h.client.setAudioWanted(true);
+    h.last().serverClose(1006);
+    h.advance(1000);
+    h.last().receive(WIRE_HELLO);
+    expect(h.last().sent).toEqual([{ type: 'subscribe', audio: true }]);
+    h.last().serverClose(1006);
+    h.advance(1000);
+    const { audio: _a, ...capabilities } = WIRE_HELLO.capabilities;
+    h.last().receive({ ...WIRE_HELLO, capabilities });
+    expect(h.last().sent).toEqual([]);
+  });
+});
+
 describe('applyServerMessage', () => {
-  const status = { time: '', streaming: true, samplesTotal: 0, clients: 1, recording: null, disk: null };
+  const status = { time: '', streaming: true, samplesTotal: 0, clients: 1, audioDroppedSamples: 0, recording: null, disk: null };
   const rec = { name: 'a.cu8', format: 'cu8', centerFreqHz: 1, sampleRateHz: 1, startedAt: '', endedAt: null, elapsedS: 0, bytes: 0, samples: 0, droppedSamples: 0, stopReason: null, bufferedBytes: null };
 
   it('tracks the recording through start and stop', () => {

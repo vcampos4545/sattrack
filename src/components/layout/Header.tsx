@@ -1,7 +1,8 @@
-import { Globe2, MapPin, RadioTower, Satellite, Settings } from 'lucide-react';
+import { Globe2, MapPin, RadioTower, Satellite, Settings, Volume2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { setAppView, useAppView, type AppView } from '../../hooks/use-app-view';
 import { useObserverStore } from '../../stores/observer-store';
+import { useStationAudioStore } from '../../stores/station-audio-store';
 import { useStationStore } from '../../stores/station-store';
 import { formatLatitude, formatLongitude } from '../../utils/format';
 import { LocationSelector } from '../location/LocationSelector';
@@ -17,6 +18,7 @@ type Drawer = 'location' | 'settings' | null;
 function ViewTabs({ view }: { view: AppView }) {
   const phase = useStationStore((s) => s.phase);
   const recording = useStationStore((s) => s.status?.recording != null);
+  const listening = useStationAudioStore((s) => s.playback !== 'stopped');
   const tab = (v: AppView, label: string, Icon: typeof Globe2, extra?: ReactNode) => (
     <button
       type="button"
@@ -37,8 +39,9 @@ function ViewTabs({ view }: { view: AppView }) {
         'station',
         'Station',
         RadioTower,
-        <span className="flex items-center gap-1" title={`Station: ${PHASE_LABEL[phase]}${recording ? ', recording' : ''}`}>
+        <span className="flex items-center gap-1" title={`Station: ${PHASE_LABEL[phase]}${recording ? ', recording' : ''}${listening ? ', playing audio' : ''}`}>
           <PhaseDot phase={phase} />
+          {listening && <Volume2 className="size-3 text-accent" aria-hidden />}
           {recording && <span className="font-mono text-[9px] text-danger">REC</span>}
         </span>,
       )}

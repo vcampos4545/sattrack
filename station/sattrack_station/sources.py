@@ -118,6 +118,9 @@ class SimSignal:
     bandwidth_hz: float
     #: Power relative to the noise floor's per-sample power, dB.
     level_db: float
+    #: FM: the modulating tone and peak deviation. Both 0 for an unmodulated signal.
+    fm_tone_hz: float = 0.0
+    fm_deviation_hz: float = 0.0
 
 
 DEFAULT_SIM_SIGNALS = (
@@ -127,6 +130,10 @@ DEFAULT_SIM_SIGNALS = (
     SimSignal(137_620_000, 34_000, 14.0),
     # A carrier at 137.5 MHz.
     SimSignal(137_500_000, 0, 24.0),
+    # Narrowband FM at 137.75 MHz: a 1 kHz tone, 3 kHz deviation.
+    SimSignal(137_750_000, 8_000, 16.0, fm_tone_hz=1_000, fm_deviation_hz=3_000),
+    # Broadcast-style wideband FM at 138.2 MHz: a 440 Hz tone, 50 kHz deviation.
+    SimSignal(138_200_000, 110_000, 18.0, fm_tone_hz=440, fm_deviation_hz=50_000),
 )
 
 
@@ -176,9 +183,14 @@ class SimulatedSource:
             # Slow fade so the waterfall shows structure over time.
             fade = 0.75 + 0.25 * np.sin(2 * np.pi * (self._t / 20.0 + sig.freq_hz / 1e5))
             amp = noise_sigma * 10 ** (sig.level_db / 20) * fade
-            if sig.bandwidth_hz <= 0:
+            if sig.bandwidth_hz <= 0 or sig.fm_deviation_hz > 0:
                 phase0 = self._phase.get(sig.freq_hz, 0.0)
-                x += amp * np.exp(1j * (phase0 + 2 * np.pi * offset * (t - t[0])))
+                phase = phase0 + 2 * np.pi * offset * (t - t[0])
+                if sig.fm_deviation_hz > 0:
+                    # self._t, unlike t, stays continuous when the sample rate changes.
+                    tone = np.sin(2 * np.pi * sig.fm_tone_hz * (self._t + np.arange(n) / rate))
+                    phase += sig.fm_deviation_hz / sig.fm_tone_hz * tone
+                x += amp * np.exp(1j * phase)
                 self._phase[sig.freq_hz] = (phase0 + 2 * np.pi * offset * n / rate) % (2 * np.pi)
             else:
                 spec = np.fft.fft(self._rng.standard_normal(n) + 1j * self._rng.standard_normal(n))
