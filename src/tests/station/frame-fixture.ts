@@ -112,3 +112,46 @@ export const WIRE_HELLO = {
     disk: { path: '/rec', free_bytes: 5e9, total_bytes: 3e10, min_free_bytes: 5e8 },
   },
 };
+
+export const WIRE_SCHEDULE = {
+  enabled: true,
+  observer: { latitude_deg: 40.015, longitude_deg: -105.27, altitude_m: 1655, label: 'Boulder' },
+  lead_s: 10,
+  trail_s: 15,
+  when_recording: 'wait',
+  satellites: [
+    {
+      norad_id: 57166,
+      name: 'METEOR-M2 3',
+      enabled: true,
+      priority: 60,
+      center_freq_hz: 137_900_000,
+      sample_rate_hz: 1_024_000,
+      format: 'cu8',
+      gain_mode: 'manual',
+      gain_db: 33.8,
+      bias_tee: false,
+      min_elevation_deg: 15,
+      elements: { epoch: '2026-12-02T06:00:00.000Z', fetched_at: '2026-12-02T08:00:00.000Z', error: null },
+    },
+  ],
+  passes: [
+    {
+      norad_id: 57166,
+      name: 'METEOR-M2 3',
+      aos: '2026-12-02T10:00:00.000Z',
+      los: '2026-12-02T10:14:00.000Z',
+      start: '2026-12-02T09:59:50.000Z',
+      stop: '2026-12-02T10:14:15.000Z',
+      max_elevation_at: '2026-12-02T10:07:00.000Z',
+      max_elevation_deg: 61.2,
+      aos_azimuth_deg: 10,
+      los_azimuth_deg: 200,
+      outcome: 'scheduled',
+      reason: null,
+      conflict_with: null,
+      action: 'auto',
+    },
+  ],
+  recent: [],
+};

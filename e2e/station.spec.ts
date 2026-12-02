@@ -5,11 +5,12 @@
  * virtualenv (see station/README.md, Development). Skipped without it.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { degreesLat, degreesLong, ecfToLookAngles, eciToEcf, eciToGeodetic, gstime, json2satrec, propagate, type SatRec } from 'satellite.js';
 import { blockCelestrak, useCachedCelestrak } from './celestrak-cache';
 import { collectErrors, panel } from './helpers';
 
@@ -26,6 +27,46 @@ const freePort = () =>
     });
   });
 
+/** A Meteor-M2 3 like orbit with a fresh epoch, as CelesTrak's JSON has it. */
+const METEOR_OMM = {
+  OBJECT_NAME: 'METEOR-M2 3',
+  OBJECT_ID: '2023-091A',
+  EPOCH: new Date(Date.now() - 6 * 3_600_000).toISOString().slice(0, -1),
+  MEAN_MOTION: 14.24057605,
+  ECCENTRICITY: 0.0004725,
+  INCLINATION: 98.5871,
+  RA_OF_ASC_NODE: 27.648,
+  ARG_OF_PERICENTER: 52.684,
+  MEAN_ANOMALY: 307.4769,
+  EPHEMERIS_TYPE: 0,
+  CLASSIFICATION_TYPE: 'U',
+  NORAD_CAT_ID: 57166,
+  ELEMENT_SET_NO: 999,
+  REV_AT_EPOCH: 17844,
+  BSTAR: 9.5149e-6,
+  MEAN_MOTION_DOT: -2.1e-7,
+  MEAN_MOTION_DDOT: 0,
+} as const;
+
+/** A place the satellite flew over a few minutes ago and that loses it at `losMs`. */
+function observerLosingItAt(sat: SatRec, losMs: number): { latitudeDeg: number; longitudeDeg: number } {
+  const subpoint = (ms: number) => {
+    const g = eciToGeodetic(propagate(sat, new Date(ms))!.position, gstime(new Date(ms)));
+    return { latitude: g.latitude, longitude: g.longitude, height: 0 };
+  };
+  const elevationAtLos = (overheadMs: number) =>
+    ecfToLookAngles(subpoint(overheadMs), eciToEcf(propagate(sat, new Date(losMs))!.position, gstime(new Date(losMs)))).elevation;
+  let lo = losMs - 15 * 60_000; // set by then
+  let hi = losMs; // overhead
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (elevationAtLos(mid) > 0) hi = mid;
+    else lo = mid;
+  }
+  const at = subpoint(hi);
+  return { latitudeDeg: degreesLat(at.latitude), longitudeDeg: degreesLong(at.longitude) };
+}
+
 let station: ChildProcess | null = null;
 let stationPort = 0;
 let recordingsDir = '';
@@ -36,9 +77,16 @@ test.describe('station view', () => {
   test.beforeAll(async ({ baseURL }) => {
     stationPort = await freePort();
     recordingsDir = mkdtempSync(join(tmpdir(), 'sattrack-e2e-rec-'));
+    // Elements downloaded just now, so the station has no reason to contact CelesTrak.
+    const now = Date.now() / 1000;
+    mkdirSync(join(recordingsDir, 'state'));
+    writeFileSync(
+      join(recordingsDir, 'state', 'elements.json'),
+      JSON.stringify({ 57166: { omm: METEOR_OMM, fetched_at: now, last_contact: now, last_offline: null, error: null } }),
+    );
     station = spawn(
       PYTHON,
-      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--min-free-mb', '1', '--allow-origin', baseURL!],
+      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--state-dir', join(recordingsDir, 'state'), '--min-free-mb', '1', '--allow-origin', baseURL!],
       { cwd: STATION_DIR, stdio: 'ignore' },
     );
     for (let i = 0; i < 100; i++) {
@@ -193,6 +241,69 @@ test.describe('station view', () => {
     expect(errors).toEqual([]);
   });
 
+  test('records a scheduled pass on its own until LOS', async ({ page }) => {
+    const errors = collectErrors(page);
+    await useCachedCelestrak(page);
+    const losMs = Date.now() + 45_000;
+    const observer = observerLosingItAt(json2satrec(METEOR_OMM as unknown as Parameters<typeof json2satrec>[0]), losMs);
+    await page.addInitScript(
+      (location) => localStorage.setItem('sattrack.observer.v1', JSON.stringify({ state: { location }, version: 1 })),
+      { ...observer, altitudeM: 0, label: 'Test site', source: 'manual' },
+    );
+    await page.goto('/#station');
+    await page.locator('#station-host').fill('127.0.0.1');
+    await page.getByLabel('Port').fill(String(stationPort));
+    await page.getByRole('button', { name: 'Connect' }).click();
+    const schedule = panel(page, 'Automatic recording');
+    await expect(schedule.getByTestId('schedule-now')).toContainText('Automatic recording is off');
+
+    // Location from SatTrack, a Meteor from the catalog with its LRPT preset, no margins.
+    await schedule.getByRole('button', { name: "Use SatTrack's observer location" }).click();
+    await expect(schedule.getByTestId('schedule-location')).toContainText('Test site');
+    await schedule.getByLabel('Add a satellite to the schedule').fill('57166');
+    await schedule.getByRole('button', { name: /Schedule METEOR-M2 3/ }).click();
+    const sat = schedule.getByTestId('schedule-sat-57166');
+    await expect(sat.getByLabel('frequency, MHz')).toHaveValue('137.9000');
+    await expect(sat.getByLabel('sample rate')).toHaveValue('1024000');
+    const trail = schedule.getByLabel('Seconds after LOS');
+    await trail.fill('0');
+    await trail.press('Enter');
+    await expect(schedule.getByTestId('schedule-pass').first()).toContainText('in progress');
+
+    // Listen elsewhere first: the pass retunes and the tuning comes back.
+    const center = page.getByLabel('Center frequency, MHz');
+    await center.fill('137.1');
+    await center.press('Enter');
+    await expect(center).toHaveValue('137.100000');
+    await schedule.getByRole('switch', { name: 'Automatic recording' }).click();
+    await expect(schedule.getByTestId('schedule-now')).toContainText('Recording METEOR-M2 3');
+    await expect(schedule.getByTestId('los-countdown')).toHaveText(/^0:\d\d$/);
+    await expect(center).toHaveValue('137.900000');
+    await expect(page.getByRole('button', { name: 'Stop automatic recording' })).toBeVisible();
+    await center.fill('137.5');
+    await center.press('Enter');
+    await expect(page.getByRole('alert').filter({ hasText: 'being recorded automatically' })).toBeVisible();
+
+    // A reload changes nothing on the Pi.
+    await page.reload();
+    await expect(schedule.getByTestId('schedule-now')).toContainText('Recording METEOR-M2 3');
+
+    // LOS: it stops by itself, and the list says what it was.
+    await expect(schedule.getByTestId('schedule-now')).not.toContainText('Recording METEOR-M2 3', { timeout: 60_000 });
+    expect(Math.abs(Date.now() - losMs)).toBeLessThan(5_000);
+    await expect(center).toHaveValue('137.100000');
+    await schedule.getByText('Recent passes (1)').click();
+    await expect(schedule.getByTestId('schedule-recent')).toContainText('recorded');
+    const row = page.getByTestId('recordings-table').locator('tbody tr').first();
+    await expect(row).toContainText('Auto METEOR-M2 3');
+    await expect(row.getByRole('link', { name: 'Data' })).toHaveAttribute('href', /_METEOR-M2-3_57166\.cu8$/);
+
+    // Leave the station as it was.
+    await schedule.getByRole('switch', { name: 'Automatic recording' }).click();
+    await expect(schedule.getByTestId('schedule-now')).toContainText('Automatic recording is off');
+    expect(errors).toEqual([]);
+  });
+
   test('says when the station goes away and comes back', async ({ page }) => {
     await blockCelestrak(page);
     await page.goto('/#station');
@@ -205,7 +316,7 @@ test.describe('station view', () => {
     await expect(page.getByTestId('station-phase')).toContainText('Reconnecting');
     station = spawn(
       PYTHON,
-      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--min-free-mb', '1', '--allow-origin', new URL(page.url()).origin],
+      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--state-dir', join(recordingsDir, 'state'), '--min-free-mb', '1', '--allow-origin', new URL(page.url()).origin],
       { cwd: STATION_DIR, stdio: 'ignore' },
     );
     await expect(page.getByTestId('station-phase')).toHaveText('Connected', { timeout: 30_000 });

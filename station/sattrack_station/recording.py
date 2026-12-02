@@ -33,6 +33,8 @@ log = logging.getLogger(__name__)
 SIGMF_VERSION = "1.2.0"
 META_SUFFIX = ".sigmf-meta"
 WAV_HEADER_BYTES = 44
+#: What an automatic recording's metadata says about its pass.
+PASS_FIELDS = ("satellite_name", "norad_id", "aos", "los", "max_elevation_deg")
 
 
 @dataclass(frozen=True)
@@ -109,12 +111,19 @@ def utc_iso(t: datetime) -> str:
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def recording_basename(start: datetime, sample_rate_hz: int, center_freq_hz: int) -> str:
+def recording_basename(
+    start: datetime, sample_rate_hz: int, center_freq_hz: int, pass_info: dict[str, Any] | None = None
+) -> str:
     """SatDump's naming (``YYYY-MM-DD_HH-MM-SS_<rate>SPS_<freq>Hz``), in UTC.
 
     SatDump reads the rate and frequency from such names when a file is opened.
+    Automatic pass recordings add the satellite after it: ``_<name>_<NORAD id>``.
     """
-    return f"{start.astimezone(timezone.utc):%Y-%m-%d_%H-%M-%S}_{sample_rate_hz}SPS_{center_freq_hz}Hz"
+    base = f"{start.astimezone(timezone.utc):%Y-%m-%d_%H-%M-%S}_{sample_rate_hz}SPS_{center_freq_hz}Hz"
+    if pass_info is not None:
+        name = re.sub(r"[^A-Za-z0-9]+", "-", pass_info["satellite_name"]).strip("-")[:40]
+        base += f"_{name or 'satellite'}_{pass_info['norad_id']}"
+    return base
 
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -135,12 +144,15 @@ class Recording:
         settings: StationSettings,
         hw: str,
         now: datetime,
+        pass_info: dict[str, Any] | None = None,
     ) -> None:
         self.fmt = fmt
+        #: Set for an automatic pass recording: satellite_name, norad_id, aos, los, max_elevation_deg.
+        self.pass_info = pass_info
         self.settings = settings
         self.started_at = now
         self.started_mono = time.monotonic()
-        base = recording_basename(now, settings.sample_rate_hz, settings.center_freq_hz)
+        base = recording_basename(now, settings.sample_rate_hz, settings.center_freq_hz, pass_info)
         name = base + fmt.extension
         n = 2
         while (directory / name).exists() or (directory / (Path(name).stem + META_SUFFIX)).exists():
@@ -226,6 +238,8 @@ class Recording:
                 "sattrack:dropped_samples": self.dropped_samples,
                 "sattrack:complete": self.ended_at is not None,
                 "sattrack:stop_reason": self.stop_reason,
+                "sattrack:automatic": self.pass_info is not None,
+                **{f"sattrack:{k}": v for k, v in (self.pass_info or {}).items()},
             },
             "captures": self.captures,
             "annotations": self.annotations,
@@ -260,6 +274,7 @@ class Recording:
             "samples": self.samples,
             "dropped_samples": self.dropped_samples,
             "stop_reason": self.stop_reason,
+            "pass": self.pass_info,
         }
 
 
@@ -304,7 +319,9 @@ class Recorder:
             "min_free_bytes": self.min_free_bytes,
         }
 
-    def start(self, fmt_id: str, settings: StationSettings, hw: str) -> dict[str, Any]:
+    def start(
+        self, fmt_id: str, settings: StationSettings, hw: str, pass_info: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         fmt = FORMATS.get(fmt_id)
         if fmt is None:
             raise ValueError(f"unknown format {fmt_id!r}; use one of {sorted(FORMATS)}")
@@ -313,7 +330,7 @@ class Recorder:
                 raise RuntimeError("a recording is already running")
             if self._disk_usage(self.directory).free <= self.min_free_bytes:
                 raise RuntimeError("not enough free disk space to start a recording")
-            rec = Recording(self.directory, fmt, settings, hw, datetime.now(timezone.utc))
+            rec = Recording(self.directory, fmt, settings, hw, datetime.now(timezone.utc), pass_info)
             self._rec = rec
             self._queue = queue.Queue()
             self._queued_bytes = 0
@@ -451,6 +468,7 @@ def list_recordings(directory: Path, active_name: str | None = None) -> list[dic
                 "missing_data": size is None,
                 "active": data_name == active_name,
                 "retunes": max(0, len(captures) - 1),
+                "pass": {k: g.get(f"sattrack:{k}") for k in PASS_FIELDS} if g.get("sattrack:automatic") else None,
             }
         )
     for p in directory.iterdir():
@@ -476,6 +494,7 @@ def list_recordings(directory: Path, active_name: str | None = None) -> list[dic
                 "missing_data": False,
                 "active": p.name == active_name,
                 "retunes": 0,
+                "pass": None,
             }
         )
     out.sort(key=lambda r: r["start"] or "", reverse=True)

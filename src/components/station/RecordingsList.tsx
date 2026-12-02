@@ -46,10 +46,11 @@ export function RecordingsList() {
         <p className="px-3 py-3 text-[12px] text-faint">{connected ? 'No recordings yet.' : 'Connect to the station to see its recordings.'}</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] text-left text-[12px]" data-testid="recordings-table">
+          <table className="w-full min-w-[1000px] text-left text-[12px]" data-testid="recordings-table">
             <thead className="text-[10px] uppercase tracking-[0.12em] text-faint">
               <tr className="border-b border-line">
                 <th className="px-3 py-1.5 font-medium">Start (local)</th>
+                <th className="px-2 py-1.5 font-medium">Source</th>
                 <th className="px-2 py-1.5 font-medium">Frequency</th>
                 <th className="px-2 py-1.5 font-medium">Rate</th>
                 <th className="px-2 py-1.5 font-medium">Format</th>
@@ -65,7 +66,7 @@ export function RecordingsList() {
                 const startMs = r.start ? Date.parse(r.start) : Number.NaN;
                 const notes = [
                   r.active && 'recording now',
-                  r.stopReason && r.stopReason !== 'stopped by user' && r.stopReason,
+                  r.stopReason && r.stopReason !== 'stopped by user' && r.stopReason !== 'end of pass' && r.stopReason,
                   r.droppedSamples > 0 && `${r.droppedSamples.toLocaleString()} samples dropped`,
                   r.retunes > 0 && `retuned ${r.retunes}×`,
                   r.missingData && 'data file missing',
@@ -75,6 +76,16 @@ export function RecordingsList() {
                   <tr key={r.name} className="border-b border-line/60 hover:bg-panel-raised" title={r.name}>
                     <td className="px-3 py-1.5 whitespace-nowrap" title={Number.isFinite(startMs) ? formatUtc(startMs) : undefined}>
                       {Number.isFinite(startMs) ? formatLocal(startMs) : '--'}
+                    </td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">
+                      {r.pass ? (
+                        <span title={`Automatic recording of NORAD ${r.pass.noradId}${r.pass.aosMs !== null && r.pass.losMs !== null ? `, AOS ${formatUtc(r.pass.aosMs)}, LOS ${formatUtc(r.pass.losMs)}` : ''}`}>
+                          <span className="border border-accent/50 px-1 font-sans text-[10px] text-accent">Auto</span> {r.pass.satelliteName}
+                          {r.pass.maxElevationDeg !== null && <span className="text-faint"> {Math.round(r.pass.maxElevationDeg)}°</span>}
+                        </span>
+                      ) : (
+                        <span className="font-sans text-faint">Manual</span>
+                      )}
                     </td>
                     <td className="px-2 py-1.5 whitespace-nowrap">{r.centerFreqHz !== null ? `${formatMHz(r.centerFreqHz, 4)} MHz` : '--'}</td>
                     <td className="px-2 py-1.5 whitespace-nowrap">{r.sampleRateHz ? formatRate(r.sampleRateHz) : '--'}</td>

@@ -283,7 +283,7 @@ export function RecordingSection() {
           disabled={busy}
           className="flex w-full items-center justify-center gap-2 border border-danger bg-danger/10 py-1.5 text-[12px] text-danger hover:bg-danger/20 disabled:opacity-50"
         >
-          <Square className="size-3 fill-current" aria-hidden /> Stop recording
+          <Square className="size-3 fill-current" aria-hidden /> {recording.pass ? 'Stop automatic recording' : 'Stop recording'}
         </button>
       ) : (
         <button
@@ -315,7 +315,7 @@ export function RecordingSection() {
         </div>
       )}
       {!recording && lastStopped && (
-        <p className={`text-[11px] ${lastStopped.stopReason === 'stopped by user' ? 'text-faint' : 'text-warn'}`}>
+        <p className={`text-[11px] ${lastStopped.stopReason === 'stopped by user' || lastStopped.stopReason === 'end of pass' ? 'text-faint' : 'text-warn'}`}>
           Last recording stopped: {lastStopped.stopReason ?? 'unknown'} after {formatElapsed(lastStopped.elapsedS)}, {formatBytes(lastStopped.bytes)}
           {lastStopped.droppedSamples > 0 && `, ${lastStopped.droppedSamples.toLocaleString()} samples dropped`}.
         </p>

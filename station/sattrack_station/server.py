@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import PROTOCOL_VERSION, __version__
+from .autorecord import AutoRecorder
 from .recording import FORMATS, META_SUFFIX, is_safe_name, list_recordings
 from .settings import SettingsError, capabilities
 from .station import Station
@@ -37,6 +38,14 @@ MAX_QUEUED_AUDIO = 16
 # WebSocket close codes (4000-4999 are application defined).
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_FORBIDDEN_ORIGIN = 4403
+
+#: Schedule commands and their required fields.
+SCHEDULE_MESSAGES: dict[str, dict[str, type]] = {
+    "schedule_set": {"params": dict},
+    "schedule_satellite": {"satellite": dict},
+    "schedule_remove": {"norad_id": int},
+    "schedule_pass": {"norad_id": int, "aos": str, "action": str},
+}
 
 DEFAULT_ORIGINS = (
     "http://localhost:5173",
@@ -93,6 +102,10 @@ def parse_client_message(text: str) -> dict[str, Any]:
         given = [k for k in ("spectrum", "audio") if k in msg]
         if not given or not all(isinstance(msg[k], bool) for k in given):
             raise ProtocolError("bad_message", "'subscribe' needs a boolean 'spectrum' or 'audio'")
+    elif kind in SCHEDULE_MESSAGES:
+        for key, types in SCHEDULE_MESSAGES[kind].items():
+            if not isinstance(msg.get(key), types) or isinstance(msg.get(key), bool):
+                raise ProtocolError("bad_message", f"{kind!r} needs a valid {key!r}")
     elif kind not in ("record_stop", "ping"):
         raise ProtocolError("unknown_type", f"unknown message type {kind!r}")
     return msg
@@ -146,8 +159,9 @@ class Client:
 class Hub:
     """Connected clients and the bridge from station threads to the event loop."""
 
-    def __init__(self, station: Station) -> None:
+    def __init__(self, station: Station, auto: AutoRecorder | None = None) -> None:
         self.station = station
+        self.auto = auto
         self.clients: set[Client] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
 
@@ -186,18 +200,27 @@ class Hub:
             "settings": st.settings.to_json(),
             "device": st.device_json(),
             "status": self.status_message(),
+            "schedule": self.auto.state() if self.auto else None,
         }
 
 
-def create_app(station: Station, config: ServerConfig | None = None, *, start_station: bool = True) -> FastAPI:
+def create_app(
+    station: Station,
+    config: ServerConfig | None = None,
+    *,
+    auto: AutoRecorder | None = None,
+    start_station: bool = True,
+) -> FastAPI:
     config = config or ServerConfig()
-    hub = Hub(station)
+    hub = Hub(station, auto)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         hub.attach(asyncio.get_running_loop())
         if start_station:
             station.start()
+            if auto is not None:
+                auto.start()
 
         async def status_loop() -> None:
             while True:
@@ -210,6 +233,8 @@ def create_app(station: Station, config: ServerConfig | None = None, *, start_st
             yield
         finally:
             task.cancel()
+            if auto is not None:
+                await asyncio.to_thread(auto.close)
             await asyncio.to_thread(station.close)
 
     app = FastAPI(title="sattrack station", version=__version__, lifespan=lifespan)
@@ -351,6 +376,18 @@ def create_app(station: Station, config: ServerConfig | None = None, *, start_st
                     client.audio_frames.clear()
                 hub.update_audio_wanted()
                 client.send_json({"type": "ack", "id": mid})
+            elif kind in SCHEDULE_MESSAGES:
+                if auto is None:
+                    raise ProtocolError("unknown_type", "this station has no schedule")
+                if kind == "schedule_set":
+                    state = await asyncio.to_thread(auto.set_config, msg["params"])
+                elif kind == "schedule_satellite":
+                    state = await asyncio.to_thread(auto.put_satellite, msg["satellite"])
+                elif kind == "schedule_remove":
+                    state = await asyncio.to_thread(auto.drop_satellite, msg["norad_id"])
+                else:
+                    state = await asyncio.to_thread(auto.set_pass_action, msg["norad_id"], msg["aos"], msg["action"])
+                client.send_json({"type": "ack", "id": mid, "schedule": state})
             elif kind == "ping":
                 client.send_json({"type": "pong", "id": mid})
         except ProtocolError as exc:

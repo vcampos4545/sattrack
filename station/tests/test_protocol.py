@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from sattrack_station.demod import decode_audio_frame
+from sattrack_station.autorecord import AutoRecorder
+from sattrack_station.elements import ElementsStore, OfflineError
 from sattrack_station.recording import Recorder
 from sattrack_station.server import MAX_QUEUED_AUDIO, Client, ProtocolError, ServerConfig, create_app, parse_client_message
 from sattrack_station.settings import StationSettings
@@ -22,9 +24,17 @@ Usage = namedtuple("Usage", "total used free")
 def make_client(tmp_path):
     clients = []
 
-    def make(**config):
+    def make(schedule=False, **config):
         station = Station(SimulatedSource(seed=5), Recorder(tmp_path, disk_usage=lambda _p: Usage(10**12, 0, 10**12)))
-        tc = TestClient(create_app(station, ServerConfig(**config)))
+        auto = None
+        if schedule:
+            state = tmp_path / "state"
+
+            def offline(_id):
+                raise OfflineError("no network in tests")
+
+            auto = AutoRecorder(station, ElementsStore(state / "elements.json", fetch=offline), state / "schedule.json")
+        tc = TestClient(create_app(station, ServerConfig(**config), auto=auto))
         tc.__enter__()
         clients.append(tc)
         return tc
@@ -73,6 +83,9 @@ def test_parse_client_message():
         ('{"type":"subscribe","audio":1}', "bad_message"),
         ('{"type":"subscribe","spectrum":true,"audio":null}', "bad_message"),
         ('{"type":"launch"}', "unknown_type"),
+        ('{"type":"schedule_set"}', "bad_message"),
+        ('{"type":"schedule_remove","norad_id":true}', "bad_message"),
+        ('{"type":"schedule_pass","norad_id":1,"aos":"x"}', "bad_message"),
         ('{"type":"ping","id":true}', "bad_message"),
         ('{"type":"ping","pad":"' + "x" * 20000 + '"}', "too_large"),
     ]:
@@ -342,3 +355,37 @@ def test_sample_ring_keeps_newest():
     assert total == 80 and list(raw) == [9] * 8
     raw, _ = ring.latest(16)
     assert list(raw) == [8] * 16 + [9] * 16
+
+
+def test_schedule_over_the_protocol(make_client):
+    tc = make_client(schedule=True)
+    with tc.websocket_connect("/ws?spectrum=0") as a, tc.websocket_connect("/ws?spectrum=0") as b:
+        assert wait_connected(a)["schedule"]["enabled"] is False
+        recv_until(b, "hello")
+        a.send_text(json.dumps({"type": "schedule_set", "id": 1, "params": {"enabled": True, "observer": {"latitude_deg": 40, "longitude_deg": -105}}}))
+        assert recv_until(a, "ack")["schedule"]["enabled"] is True
+        assert recv_until(b, "schedule")["schedule"]["observer"]["latitude_deg"] == 40
+        a.send_text(json.dumps({"type": "schedule_satellite", "id": 2, "satellite": {"norad_id": 57166, "name": "METEOR-M2 3"}}))
+        (sat,) = recv_until(a, "ack")["schedule"]["satellites"]
+        assert (sat["center_freq_hz"], sat["sample_rate_hz"], sat["format"]) == (137_900_000, 1_024_000, "cu8")
+        # Offline without cached elements: the reason reaches the client.
+        while True:
+            sats = recv_until(b, "schedule")["schedule"]["satellites"]
+            if sats and sats[0]["elements"]:
+                break
+        assert "no network" in sats[0]["elements"]["error"]
+        a.send_text(json.dumps({"type": "schedule_satellite", "id": 3, "satellite": {"norad_id": 57166, "priority": 101}}))
+        err = recv_until(a, "error")
+        assert (err["code"], err["field"]) == ("invalid_setting", "priority")
+        a.send_text(json.dumps({"type": "schedule_pass", "id": 4, "norad_id": 57166, "aos": "x", "action": "skip"}))
+        assert recv_until(a, "error")["field"] == "aos"
+        a.send_text(json.dumps({"type": "schedule_remove", "id": 5, "norad_id": 57166}))
+        assert recv_until(a, "ack")["schedule"]["satellites"] == []
+
+
+def test_a_station_without_a_schedule_says_so(make_client):
+    tc = make_client()
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        assert wait_connected(ws)["schedule"] is None
+        ws.send_text(json.dumps({"type": "schedule_set", "id": 1, "params": {"enabled": True}}))
+        assert recv_until(ws, "error")["code"] == "unknown_type"

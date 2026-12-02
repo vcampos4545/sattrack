@@ -8,6 +8,8 @@
  * the app.
  */
 
+import { parseRecordedPass, parseSchedule, type RecordedPass, type ScheduleState } from './schedule';
+
 export const STATION_PROTOCOL_VERSION = 1;
 export const DEFAULT_STATION_PORT = 8765;
 
@@ -95,6 +97,8 @@ export interface RecordingStatus {
   droppedSamples: number;
   stopReason: string | null;
   bufferedBytes: number | null;
+  /** Set when the station recorded this pass on its own. */
+  pass: RecordedPass | null;
 }
 
 export interface DiskStatus {
@@ -133,6 +137,8 @@ export interface RecordingEntry {
   missingData: boolean;
   active: boolean;
   retunes: number;
+  /** Set for automatic pass recordings. */
+  pass: RecordedPass | null;
 }
 
 export interface HelloMessage {
@@ -143,6 +149,8 @@ export interface HelloMessage {
   settings: StationSettings;
   device: StationDevice;
   status: StationStatus | null;
+  /** Null for an older station without automatic recording. */
+  schedule: ScheduleState | null;
 }
 
 export type ServerMessage =
@@ -153,7 +161,8 @@ export type ServerMessage =
   | { type: 'recording_started'; recording: RecordingStatus }
   | { type: 'recording_stopped'; recording: RecordingStatus }
   | { type: 'recordings_changed' }
-  | { type: 'ack'; id: number | string | null; settings: StationSettings | null; recording: RecordingStatus | null }
+  | { type: 'schedule'; schedule: ScheduleState }
+  | { type: 'ack'; id: number | string | null; settings: StationSettings | null; recording: RecordingStatus | null; schedule: ScheduleState | null }
   | { type: 'error'; id: number | string | null; code: string; message: string; field: string | null }
   | { type: 'pong'; id: number | string | null }
   | { type: 'unknown'; raw: string };
@@ -250,6 +259,7 @@ export function parseRecordingStatus(v: unknown): RecordingStatus | null {
     droppedSamples: num(v.dropped_samples) ?? 0,
     stopReason: str(v.stop_reason),
     bufferedBytes: num(v.buffered_bytes),
+    pass: parseRecordedPass(v.pass),
   };
 }
 
@@ -331,6 +341,7 @@ export function parseRecordingEntry(v: unknown): RecordingEntry | null {
     missingData: v.missing_data === true,
     active: v.active === true,
     retunes: num(v.retunes) ?? 0,
+    pass: parseRecordedPass(v.pass),
   };
 }
 
@@ -358,7 +369,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
       const settings = parseSettings(m.settings);
       const device = parseDevice(m.device);
       if (protocol === null || !capabilities || !settings || !device) return null;
-      return { type: 'hello', protocol, server: str(m.server) ?? 'station', capabilities, settings, device, status: parseStatus(m.status) };
+      return { type: 'hello', protocol, server: str(m.server) ?? 'station', capabilities, settings, device, status: parseStatus(m.status), schedule: parseSchedule(m.schedule) };
     }
     case 'settings': {
       const settings = parseSettings(m.settings);
@@ -378,6 +389,10 @@ export function parseServerMessage(text: string): ServerMessage | null {
       const recording = parseRecordingStatus(m.recording);
       return recording && { type: m.type, recording };
     }
+    case 'schedule': {
+      const schedule = parseSchedule(m.schedule);
+      return schedule && { type: 'schedule', schedule };
+    }
     case 'recordings_changed':
       return { type: 'recordings_changed' };
     case 'ack':
@@ -386,6 +401,7 @@ export function parseServerMessage(text: string): ServerMessage | null {
         id: msgId(m.id),
         settings: m.settings === undefined ? null : parseSettings(m.settings),
         recording: m.recording == null ? null : parseRecordingStatus(m.recording),
+        schedule: parseSchedule(m.schedule),
       };
     case 'error':
       return { type: 'error', id: msgId(m.id), code: str(m.code) ?? 'error', message: str(m.message) ?? 'unknown error', field: str(m.field) };

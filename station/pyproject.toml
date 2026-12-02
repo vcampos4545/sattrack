@@ -8,6 +8,7 @@ dependencies = [
   "numpy>=1.24",
   "fastapi>=0.110",
   "uvicorn[standard]>=0.27",
+  "sgp4>=2.22",
 ]
 
 [project.optional-dependencies]

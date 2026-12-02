@@ -65,9 +65,14 @@ refused with `400`. Errors use FastAPI's shape: `{"detail": "message"}` with
   "size_bytes": 1732608000,
   "missing_data": false,
   "active": false,
-  "retunes": 0
+  "retunes": 0,
+  "pass": null
 }
 ```
+
+`pass` is set for automatic recordings: `{"satellite_name": "METEOR-M2 3",
+"norad_id": 57166, "aos": "2026-12-01T16:05:06.300Z", "los":
+"2026-12-01T16:18:51.900Z", "max_elevation_deg": 61.2}`.
 
 A data file in a known format without a sidecar (copied in by hand) is listed
 with `meta_name: null` and most fields `null`. `center_freq_hz` is the
@@ -137,7 +142,8 @@ only as close code 1006, which looks the same as "station offline".
   },
   "settings": Settings,
   "device": Device,
-  "status": Status
+  "status": Status,
+  "schedule": Schedule or null
 }
 ```
 
@@ -236,9 +242,12 @@ recordings.
   "samples": 12800000,
   "dropped_samples": 0,
   "stop_reason": null,
-  "buffered_bytes": 0
+  "buffered_bytes": 0,
+  "pass": null
 }
 ```
+
+`pass` is as in the recordings list.
 
 `bytes` includes a WAV header. `buffered_bytes` is data received but not yet
 written (it grows if the disk is slower than the stream).
@@ -247,13 +256,21 @@ written (it grows if the disk is slower than the stream).
 **`recording_stopped`** `{"recording": RecordingStatus}` are broadcast to every
 client. `stop_reason` is `"stopped by user"`, `"disk nearly full"`,
 `"write error: ..."`, `"device error: ..."` or `"station shutting down"`.
+Automatic recordings also stop with `"end of pass"`, `"automatic recording
+turned off"`, `"satellite turned off in the schedule"`, `"satellite removed
+from the schedule"` or `"skipped by user"`, and a manual one they displace with
+`"automatic recording of <name> took over"`.
+
+**`schedule`** `{"schedule": Schedule}`: the automatic recording schedule
+changed (see [Automatic recording](#automatic-recording)).
 
 **`recordings_changed`**: the list changed (started, stopped, deleted); fetch
 `GET /api/recordings` again.
 
 **`ack`** `{"id": <id>, ...}` answers a request. A `set` ack carries
 `settings`; `record_start` and `record_stop` acks carry `recording`
-(`null` for a stop when nothing was recording).
+(`null` for a stop when nothing was recording); `schedule_*` acks carry
+`schedule`.
 
 **`error`** `{"id": <id or null>, "code": "...", "message": "...", "field": "..." or null}`.
 Codes: `bad_json`, `bad_message`, `too_large`, `unknown_type`, `bad_format`,
@@ -273,6 +290,10 @@ Every request may carry an `id` (number or string), echoed in its `ack` or
 | `{"type": "record_start", "id": 2, "format": "cu8"}` | Start recording in `cu8`, `cs16`, `cf32` or `wav`. Fails if already recording, the SDR is not connected, or free space is below the minimum. |
 | `{"type": "record_stop", "id": 3}` | Stop. The ack comes after the file and sidecar are complete. |
 | `{"type": "subscribe", "id": 4, "spectrum": false, "audio": true}` | Turn spectrum frames or audio on or off for this client. Either field alone leaves the other as it is. |
+| `{"type": "schedule_set", "id": 6, "params": {"enabled": true}}` | Change any subset of `enabled`, `observer`, `lead_s`, `trail_s`, `when_recording`. |
+| `{"type": "schedule_satellite", "id": 7, "satellite": {"norad_id": 57166, "priority": 60}}` | Add a satellite, or change some settings of a scheduled one. |
+| `{"type": "schedule_remove", "id": 8, "norad_id": 57166}` | Remove a satellite. |
+| `{"type": "schedule_pass", "id": 9, "norad_id": 57166, "aos": "...", "action": "skip"}` | Decide one pass: `skip`, `take_over` (stop a manual recording) or `auto` (undo). `aos` is the pass's string as sent. |
 | `{"type": "ping", "id": 5}` | Answered with `pong`. |
 
 Retuning during a recording is allowed: the sidecar gets a new capture
@@ -340,10 +361,95 @@ spectrum nor a recording notices. A frame covers one USB transfer: 64 ms at
 (768 kbit/s), less while squelched. Each client may have 16 frames waiting;
 past that the oldest are dropped, which shows as a gap in the sequence numbers.
 
+## Automatic recording
+
+The station predicts passes and records them itself; clients only edit the
+schedule. It is stored in `schedule.json` in `--state-dir`. Additive to
+protocol 1: an older station sends no `schedule` and answers `unknown_type`.
+
+**Schedule**:
+
+```json
+{
+  "enabled": true,
+  "observer": {"latitude_deg": 40.015, "longitude_deg": -105.27, "altitude_m": 1655, "label": "Boulder"},
+  "lead_s": 10, "trail_s": 10,
+  "when_recording": "wait",
+  "satellites": [
+    {
+      "norad_id": 57166, "name": "METEOR-M2 3", "enabled": true, "priority": 60,
+      "center_freq_hz": 137900000, "sample_rate_hz": 1024000, "format": "cu8",
+      "gain_mode": "manual", "gain_db": 33.8, "bias_tee": false, "min_elevation_deg": 15,
+      "elements": {"epoch": "2026-12-02T12:23:47.156Z", "fetched_at": "2026-12-02T17:33:09.395Z", "error": null}
+    }
+  ],
+  "passes": [
+    {
+      "norad_id": 57166, "name": "METEOR-M2 3",
+      "aos": "...", "los": "...", "start": "...", "stop": "...",
+      "max_elevation_at": "...", "max_elevation_deg": 61.2, "aos_azimuth_deg": 10.1, "los_azimuth_deg": 200.4,
+      "outcome": "scheduled", "reason": null, "conflict_with": null, "action": "auto"
+    }
+  ],
+  "recent": [
+    {"norad_id": 57166, "name": "METEOR-M2 3", "aos": "...", "los": "...", "max_elevation_deg": 61.2, "outcome": "recorded", "reason": null, "recordings": ["....cu8"]}
+  ]
+}
+```
+
+- `observer` is `null` until set; nothing is predicted without it. `elements`
+  is `null` until the first download attempt. `lead_s` and `trail_s`: 0 to 300.
+  `priority`: 0 to 100. At most 50 satellites.
+- `passes`: the next two days, in time order, at most 60. `outcome` is
+  `scheduled`, `recording`, `waiting` (its time has come but the SDR is not
+  free; `reason` says why) or `skipped` (`reason` says why; `conflict_with`
+  names the pass that won). Present also while `enabled` is false: then they
+  are what it would record.
+- `recent`: the last 30 passes that ended, newest first: `recorded`, `missed`
+  (should have been recorded, `reason` says why not) or `skipped`.
+
+**Passes.** SGP4 from the cached elements, geometric elevation. AOS and LOS are
+the horizon crossings. A pass is recorded from `aos - lead_s` to
+`los + trail_s` if it peaks at `min_elevation_deg` or higher. Satellites that
+never set (geostationary) have no passes.
+
+**Overlapping passes.** The higher `priority` records; on a tie, the pass that
+peaks higher; then the earlier one. The loser is skipped, except that an
+overlap of at most 60 s (and at most a tenth of the shorter pass), which is at
+the horizon where there is no usable signal, only shortens it. Margins are
+shortened before anything else. A running recording is never displaced by a
+later change of the schedule.
+
+**Sharing the SDR with people:**
+
+- *Manual tuning or listening* does not hold up a pass. At its start the pass
+  applies its frequency, rate, gain and bias-tee, and `center_freq_hz` is locked
+  (`invalid_setting`) until it ends. Gain, PPM, bias-tee and display settings
+  may still be changed. Then the earlier settings come back, except those
+  changed meanwhile. FM listening goes on: `vfo_freq_hz` stays if the pass's
+  band holds it, else moves to the center; it may be moved within the band; it
+  comes back too.
+- *A manual recording* is not touched: the pass waits and records whatever is
+  left when it ends. With `when_recording: "take_over"`, or `action:
+  "take_over"` on the pass, the manual recording is stopped and closed first.
+- *Stopping* an automatic recording (`record_stop`) skips the rest of that
+  pass; `action: "auto"` resumes it. A pass stopped by a full disk or a write
+  error is not retried either.
+- If the SDR is unplugged or fails, the pass waits and goes on in a new file.
+- Turning the schedule or the satellite off stops its running recording.
+
+**Elements.** Downloaded from CelesTrak per NORAD id (OMM JSON) for enabled
+satellites, kept in `elements.json` in `--state-dir`, and refreshed 6 hours
+after the last download. No request for an object is made within 2 hours of the
+last one that reached CelesTrak, even after an error or a restart. Without a
+network the cached elements stay in use and it tries again every 15 minutes.
+
 ## Recordings on disk
 
 - Name: SatDump's convention in UTC, `YYYY-MM-DD_HH-MM-SS_<rate>SPS_<freq>Hz.<ext>`
   (SatDump reads rate and frequency from it), plus `_2`, `_3` if a name is taken.
+  Automatic recordings add the satellite after `Hz`:
+  `..._137900000Hz_METEOR-M2-3_57166.cu8`.
 - Sample encodings, converted from the dongle's native cu8 on the Pi:
   - `cu8`: unsigned 8-bit I/Q as received (SigMF `cu8`).
   - `cs16`: `(u8 - 128) * 256` as signed 16-bit little endian (SigMF `ci16_le`). Lossless.
@@ -378,7 +484,8 @@ past that the oldest are dropped, which shows as a gap in the sequence numbers.
     "sattrack:sample_count": 866304000,
     "sattrack:dropped_samples": 0,
     "sattrack:complete": true,
-    "sattrack:stop_reason": "stopped by user"
+    "sattrack:stop_reason": "stopped by user",
+    "sattrack:automatic": false
   },
   "captures": [
     {"core:sample_start": 0, "core:frequency": 137900000, "core:datetime": "2026-12-01T16:04:56.324Z"}
@@ -386,6 +493,10 @@ past that the oldest are dropped, which shows as a gap in the sequence numbers.
   "annotations": []
 }
 ```
+
+  Automatic recordings have `sattrack:automatic: true` and
+  `sattrack:satellite_name`, `sattrack:norad_id`, `sattrack:aos`,
+  `sattrack:los` and `sattrack:max_elevation_deg`.
 
   The data file keeps its native extension, so the sidecar names it with
   `core:dataset` (SigMF's non-conforming dataset field). A WAV capture also

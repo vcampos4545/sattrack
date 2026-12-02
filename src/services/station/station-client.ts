@@ -32,6 +32,7 @@ import {
   type StationSettingsPatch,
   settingsPatchToWire,
 } from './protocol';
+import { satelliteToWire, schedulePatchToWire, type PassAction, type SatelliteSettings, type SchedulePatch, type ScheduleState } from './schedule';
 
 export type StationPhase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized' | 'forbidden-origin' | 'incompatible';
 
@@ -72,6 +73,7 @@ export interface StationClientDeps {
 export interface Ack {
   settings: StationSettings | null;
   recording: RecordingStatus | null;
+  schedule: ScheduleState | null;
 }
 
 /** A request the station answered with an error message. */
@@ -192,6 +194,24 @@ export class StationClient {
     return this.request({ type: 'record_stop' });
   }
 
+  setSchedule(patch: SchedulePatch): Promise<Ack> {
+    return this.request({ type: 'schedule_set', params: schedulePatchToWire(patch) });
+  }
+
+  /** Add a satellite to the schedule, or change some of its settings. */
+  putScheduledSatellite(noradId: number, patch: Partial<SatelliteSettings>): Promise<Ack> {
+    return this.request({ type: 'schedule_satellite', satellite: satelliteToWire(noradId, patch) });
+  }
+
+  removeScheduledSatellite(noradId: number): Promise<Ack> {
+    return this.request({ type: 'schedule_remove', norad_id: noradId });
+  }
+
+  /** `aos` is the wire string from the pass. */
+  setPassAction(noradId: number, aos: string, action: PassAction): Promise<Ack> {
+    return this.request({ type: 'schedule_pass', norad_id: noradId, aos, action });
+  }
+
   /** Send a command and resolve with its ack. Rejects on an error reply, timeout or disconnect. */
   request(body: Record<string, unknown>): Promise<Ack> {
     if (!this.socket || this.phase !== 'connected') {
@@ -302,7 +322,7 @@ export class StationClient {
       if (pending && typeof msg.id === 'number') {
         this.pending.delete(msg.id);
         this.deps.clearTimer(pending.timer);
-        if (msg.type === 'ack') pending.resolve({ settings: msg.settings, recording: msg.recording });
+        if (msg.type === 'ack') pending.resolve({ settings: msg.settings, recording: msg.recording, schedule: msg.schedule });
         else pending.reject(new StationRequestError(msg.message, msg.code, msg.field));
         return;
       }
