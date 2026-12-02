@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    patch: dict = {"center_freq_hz": args.freq * 1e6, "sample_rate_hz": args.rate}
+    patch: dict = {"center_freq_hz": args.freq * 1e6, "vfo_freq_hz": args.freq * 1e6, "sample_rate_hz": args.rate}
     if args.gain == "auto":
         patch["gain_mode"] = "auto"
     else:

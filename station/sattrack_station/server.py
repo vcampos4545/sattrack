@@ -2,8 +2,9 @@
 
 Every client gets its own sender task. Control and status messages queue in
 order; spectrum frames do not queue: a client that cannot keep up only ever
-has the newest frame pending, so a slow phone on Wi-Fi never delays other
-clients or the SDR.
+has the newest frame pending. Audio frames queue up to a short limit, then the
+oldest are dropped. So a slow phone on Wi-Fi never delays other clients or the
+SDR.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ log = logging.getLogger(__name__)
 
 MAX_MESSAGE_BYTES = 16 * 1024
 STATUS_INTERVAL_S = 1.0
+#: Audio frames waiting for one client. Frames last about 30 to 60 ms at usual sample rates.
+MAX_QUEUED_AUDIO = 16
 # WebSocket close codes (4000-4999 are application defined).
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_FORBIDDEN_ORIGIN = 4403
@@ -87,8 +90,9 @@ def parse_client_message(text: str) -> dict[str, Any]:
         if msg.get("format") not in FORMATS:
             raise ProtocolError("bad_format", f"'format' must be one of {sorted(FORMATS)}", "format")
     elif kind == "subscribe":
-        if not isinstance(msg.get("spectrum"), bool):
-            raise ProtocolError("bad_message", "'subscribe' needs a boolean 'spectrum'")
+        given = [k for k in ("spectrum", "audio") if k in msg]
+        if not given or not all(isinstance(msg[k], bool) for k in given):
+            raise ProtocolError("bad_message", "'subscribe' needs a boolean 'spectrum' or 'audio'")
     elif kind not in ("record_stop", "ping"):
         raise ProtocolError("unknown_type", f"unknown message type {kind!r}")
     return msg
@@ -100,6 +104,8 @@ class Client:
     spectrum: bool = True
     texts: deque = field(default_factory=deque)
     frame: bytes | None = None
+    audio: bool = False
+    audio_frames: deque = field(default_factory=lambda: deque(maxlen=MAX_QUEUED_AUDIO))
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     closed: bool = False
 
@@ -115,6 +121,12 @@ class Client:
         self.frame = frame  # replaces an unsent older frame
         self.wake.set()
 
+    def offer_audio(self, frame: bytes) -> None:
+        if self.closed or not self.audio:
+            return
+        self.audio_frames.append(frame)  # past the limit the oldest is dropped
+        self.wake.set()
+
     async def run_sender(self) -> None:
         try:
             while not self.closed:
@@ -122,6 +134,8 @@ class Client:
                 self.wake.clear()
                 while self.texts:
                     await self.ws.send_text(self.texts.popleft())
+                while self.audio_frames:
+                    await self.ws.send_bytes(self.audio_frames.popleft())
                 frame, self.frame = self.frame, None
                 if frame is not None:
                     await self.ws.send_bytes(frame)
@@ -141,6 +155,7 @@ class Hub:
         self.loop = loop
         self.station.on_event = lambda e: loop.call_soon_threadsafe(self.broadcast, e)
         self.station.on_frame = lambda f: loop.call_soon_threadsafe(self.broadcast_frame, f)
+        self.station.on_audio = lambda f: loop.call_soon_threadsafe(self.broadcast_audio, f)
         self.station.wants_spectrum = lambda: any(c.spectrum for c in list(self.clients))
 
     def broadcast(self, msg: dict[str, Any]) -> None:
@@ -150,6 +165,13 @@ class Hub:
     def broadcast_frame(self, frame: bytes) -> None:
         for c in list(self.clients):
             c.offer_frame(frame)
+
+    def broadcast_audio(self, frame: bytes) -> None:
+        for c in list(self.clients):
+            c.offer_audio(frame)
+
+    def update_audio_wanted(self) -> None:
+        self.station.set_audio_wanted(any(c.audio for c in self.clients))
 
     def status_message(self) -> dict[str, Any]:
         return {"type": "status", "clients": len(self.clients), **self.station.status()}
@@ -301,6 +323,7 @@ def create_app(station: Station, config: ServerConfig | None = None, *, start_st
             client.closed = True
             client.wake.set()
             hub.clients.discard(client)
+            hub.update_audio_wanted()
             sender.cancel()
             log.info("client disconnected (%d left)", len(hub.clients))
 
@@ -320,9 +343,13 @@ def create_app(station: Station, config: ServerConfig | None = None, *, start_st
                 status = await asyncio.to_thread(station.stop_recording)
                 client.send_json({"type": "ack", "id": mid, "recording": status})
             elif kind == "subscribe":
-                client.spectrum = msg["spectrum"]
+                client.spectrum = msg.get("spectrum", client.spectrum)
                 if not client.spectrum:
                     client.frame = None
+                client.audio = msg.get("audio", client.audio)
+                if not client.audio:
+                    client.audio_frames.clear()
+                hub.update_audio_wanted()
                 client.send_json({"type": "ack", "id": mid})
             elif kind == "ping":
                 client.send_json({"type": "pong", "id": mid})
