@@ -35,8 +35,20 @@ class RtlSdrError(RuntimeError):
 _lib: ctypes.CDLL | None = None
 
 
+def _find_library(name: str) -> str | None:
+    """``ctypes.util.find_library`` that returns None instead of raising.
+
+    On Linux some Python versions (seen on 3.11) raise FileNotFoundError
+    when gcc's linker trace names a file that does not exist.
+    """
+    try:
+        return ctypes.util.find_library(name)
+    except Exception:
+        return None
+
+
 def _candidates() -> list[str]:
-    names = [ctypes.util.find_library("rtlsdr"), ctypes.util.find_library("librtlsdr")]
+    names = [_find_library("rtlsdr")]
     if sys.platform == "darwin":
         names += ["/opt/homebrew/lib/librtlsdr.dylib", "/usr/local/lib/librtlsdr.dylib", "librtlsdr.dylib"]
     elif sys.platform == "win32":
