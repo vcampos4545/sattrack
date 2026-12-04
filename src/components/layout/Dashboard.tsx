@@ -1,5 +1,5 @@
 import { EarthGlobe } from '../globe/EarthGlobe';
-import { GroundTrackGlobe } from '../ground-track/GroundTrackGlobe';
+import { GroundTrackMap } from '../ground-track/GroundTrackMap';
 import { PassTimeline } from '../passes/PassTimeline';
 import { UpcomingPasses } from '../passes/UpcomingPasses';
 import { SatelliteInfo } from '../satellite/SatelliteInfo';
@@ -30,7 +30,7 @@ export function Dashboard() {
       </div>
       <div className="h-[380px]">
         <ErrorBoundary name="Ground track">
-          <GroundTrackGlobe />
+          <GroundTrackMap />
         </ErrorBoundary>
       </div>
       <div className="h-[380px]">

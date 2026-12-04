@@ -37,9 +37,9 @@ test('loads real orbital data and renders every panel', async ({ page }, testInf
   expect(speed).toBeLessThan(7.8);
   expect(inclination).toBeCloseTo(51.6, 0);
 
-  // Ground track globe, sky plot and pass table, all driven by the selection.
+  // Ground track map, sky plot and pass table, all driven by the selection.
   const groundTrack = panel(page, 'Ground track & footprint');
-  await expect(groundTrack.locator('canvas')).toBeVisible();
+  await expect(groundTrack.getByRole('img', { name: /Ground track map/ })).toBeVisible();
   await expect(groundTrack).toContainText('SSP');
   await expect(page.getByRole('img', { name: /Sky plot of ISS/ })).toBeVisible();
   const passes = panel(page, 'Upcoming passes');
