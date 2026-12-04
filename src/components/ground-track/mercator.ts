@@ -8,9 +8,10 @@
  *
  * Screen units: CSS pixels, x right, y down. The map wraps horizontally: any
  * longitude can be centered, and the antimeridian is just another meridian.
- * At zoom 1 the world exactly fills the canvas width (or its height, if the
- * canvas is taller than wide), so a point appears at most once across the
- * canvas, plus possibly a copy exactly at the opposite edge.
+ * At zoom 1 the whole square fits the canvas (its shorter side), so the
+ * entire world is visible without panning. While the world is narrower than
+ * the canvas, only the copy centered on the canvas is shown (`mapRect`), so
+ * each point appears at most once.
  */
 import { DEG_TO_RAD, RAD_TO_DEG } from '../../core/orbit/constants';
 import { wrapLongitudeDeg } from '../../core/orbit/coordinate-transformations';
@@ -26,7 +27,7 @@ export interface MapView {
   centerLonDeg: number;
   /** Mercator northing at the canvas center. */
   centerY: number;
-  /** 1 = world fills the canvas width; up to MAX_ZOOM. */
+  /** 1 = whole world fits the canvas; up to MAX_ZOOM. */
   zoom: number;
 }
 
@@ -53,9 +54,9 @@ export function latitudeFromMercatorY(y: number): number {
   return (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * RAD_TO_DEG;
 }
 
-/** Pixels per world unit (radian) at zoom 1. */
+/** Pixels per world unit (radian) at zoom 1: the 2pi x 2pi square fits inside the canvas. */
 export function baseScale(vp: Viewport): number {
-  return Math.max(vp.width, vp.height, 1) / TWO_PI;
+  return Math.max(1, Math.min(vp.width, vp.height)) / TWO_PI;
 }
 
 export function viewScale(view: MapView, vp: Viewport): number {
@@ -68,6 +69,27 @@ export function clampView(view: MapView, vp: Viewport): MapView {
   const half = vp.height / 2 / (baseScale(vp) * zoom);
   const centerY = half >= MAX_Y ? 0 : clamp(Number.isFinite(view.centerY) ? view.centerY : 0, -MAX_Y + half, MAX_Y - half);
   return { centerLonDeg: wrapLongitudeDeg(Number.isFinite(view.centerLonDeg) ? view.centerLonDeg : 0), centerY, zoom };
+}
+
+/** Screen rectangle the map occupies: the canvas, less any margin where the world is smaller than it. */
+export interface MapRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export function mapRect(view: MapView, vp: Viewport): MapRect {
+  const s = viewScale(view, vp);
+  const halfW = Math.PI * s;
+  const top = vp.height / 2 - (MAX_Y - view.centerY) * s;
+  const bottom = vp.height / 2 + (MAX_Y + view.centerY) * s;
+  return {
+    left: Math.max(0, vp.width / 2 - halfW),
+    right: Math.min(vp.width, vp.width / 2 + halfW),
+    top: Math.max(0, top),
+    bottom: Math.min(vp.height, bottom),
+  };
 }
 
 /** Geodetic degrees to screen pixels for one view. */
@@ -102,15 +124,16 @@ export function projector(view: MapView, vp: Viewport): Projector {
 
 /**
  * World copies (multiples of 2pi in x) on which a shape spanning
- * [xMinRad, xMaxRad] (unwrapped longitude, radians) overlaps the canvas.
+ * [xMinRad, xMaxRad] (unwrapped longitude, radians) overlaps the map on screen.
  */
 export function worldCopies(view: MapView, vp: Viewport, xMinRad: number, xMaxRad: number): number[] {
   const s = viewScale(view, vp);
   const c = view.centerLonDeg * DEG_TO_RAD;
   const cx = vp.width / 2;
+  const { left, right } = mapRect(view, vp);
   // On copy k the shape covers screen [cx + (xMin - c + 2pi k) s, cx + (xMax - c + 2pi k) s].
-  const kMin = Math.ceil((-cx / s - xMaxRad + c) / TWO_PI);
-  const kMax = Math.floor(((vp.width - cx) / s - xMinRad + c) / TWO_PI);
+  const kMin = Math.ceil(((left - cx) / s - xMaxRad + c) / TWO_PI);
+  const kMax = Math.floor(((right - cx) / s - xMinRad + c) / TWO_PI);
   const out: number[] = [];
   for (let k = kMin; k <= kMax; k++) out.push(k + 0); // + 0 turns -0 into 0
   return out;

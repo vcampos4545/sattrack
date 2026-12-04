@@ -13,7 +13,7 @@ import { formatLatitude, formatLongitude, formatNumber } from '../../utils/forma
 import { Panel } from '../layout/Panel';
 import { drawBase, drawOverlay, GT_COLORS, hitTest, loadLand, type LandPaths, type MarkerHit } from './map-draw';
 import { createMapModel, syncMapSatellites, updateMapSatellites, type MapModel } from './map-model';
-import { clampView, mercatorY, panView, zoomViewAt, type MapView, type Viewport } from './mercator';
+import { clampView, mercatorY, panView, viewScale, zoomViewAt, type MapView, type Viewport } from './mercator';
 
 /** Choices for the predicted track length, orbital periods. */
 const AHEAD_CHOICES = [1, 2, 3] as const;
@@ -221,7 +221,7 @@ function MapCanvas({
         dLon = ((((dLon + 180) % 360) + 360) % 360) - 180;
         const dY = mercatorY(sel.geodetic.latitudeDeg) - v.centerY;
         // Skip sub-pixel moves so the base map is not redrawn for nothing.
-        const s = (Math.max(vp.width, vp.height) / (2 * Math.PI)) * v.zoom;
+        const s = viewScale(v, vp);
         if (Math.abs(dLon) * (Math.PI / 180) * s * k > 0.25 || Math.abs(dY) * s * k > 0.25) {
           setView(clampView({ ...v, centerLonDeg: v.centerLonDeg + dLon * k, centerY: v.centerY + dY * k }, vp));
         }

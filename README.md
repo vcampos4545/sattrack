@@ -298,7 +298,7 @@ hour ticks across DST and half-hour zones, rows per satellite) is in
 
 ## Ground track and footprint
 
-![Ground track and footprint panel: ISS track over southern Africa on the Mercator map, 0 degree footprint, with other Tracked-list objects drawn in their category colors](docs/screenshots/ground-track.png)
+![Ground track and footprint panel: the whole Mercator world fitted to the panel, ISS track over the southern Indian Ocean with its 0 degree footprint, and other Tracked-list objects drawn in their category colors](docs/screenshots/ground-track.png)
 
 The panel under the selected-object strip is a 2D Web Mercator map drawn on a
 canvas (`components/ground-track/`, no WebGL needed). It shows:
@@ -341,13 +341,16 @@ its category color. The selected object keeps the colors above, is drawn on
 top and drives the readout. Click a marker to select that object.
 
 Map and view. `mercator.ts` holds the projection math (tested in
-`src/tests/ground-track/mercator.test.ts`). Latitude is clipped at
-+/-85.05 degrees, the Web Mercator square. At zoom 1 the world fills the panel
-width; scroll to zoom in, drag to pan. The map wraps east-west, so any
-longitude can be centered and tracks and footprints that cross the date line
-are drawn on both sides. A footprint that contains a pole is closed along the
-top or bottom edge of the map so its fill covers the polar cap. "Follow"
-keeps the selected sub-point centered; dragging the map turns it off.
+`src/tests/ground-track/mercator.test.ts`). Latitude is clipped at +/-85.05
+degrees, the Web Mercator square. The default view fits that whole square
+inside the panel, so the entire world is visible without panning; in a wide
+panel it is centered with empty margins at the sides. The fit is recomputed
+when the panel resizes. Scroll to zoom in, drag to pan; zooming out stops at
+the fitted view. The map wraps east-west, so any longitude can be centered and
+tracks and footprints that cross the date line are drawn on both sides. A
+footprint that contains a pole is closed along the top or bottom edge of the
+map so its fill covers the polar cap. "Follow" keeps the selected sub-point
+centered; dragging the map turns it off.
 
 Update rates (`map-model.ts`). Everything runs in one animation-frame loop
 outside React. Each frame propagates every drawn object once (SGP4). Track
@@ -364,10 +367,10 @@ open polylines. The map handles the wrap itself.
 
 Base map: [Natural Earth](https://www.naturalearthdata.com/) 1:110m land
 polygons (public domain), stored compactly in
-`src/assets/geo/ne-110m-land.json` and loaded lazily. Dark ocean, blue-grey land with a lighter coastline, and a 15-degree
-graticule. The artificial edges Natural Earth adds at the antimeridian and
-around Antarctica are filled but not stroked, so no seam shows on the
-wrapping map.
+`src/assets/geo/ne-110m-land.json` and loaded lazily. Dark ocean, blue-grey
+land with a lighter coastline, and a 15-degree graticule. The artificial edges
+Natural Earth adds at the antimeridian and around Antarctica are filled but
+not stroked, so no seam shows on the wrapping map.
 
 ## Primary globe and catalog search
 

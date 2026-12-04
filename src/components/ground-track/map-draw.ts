@@ -4,12 +4,14 @@
  *
  * Two layers: the base map (ocean, graticule, land) is redrawn only when the
  * view or size changes; the overlay (footprints, tracks, markers) every frame.
+ * Both are clipped to `mapRect`, so nothing is drawn in the margin left where
+ * the fitted world is smaller than the panel.
  */
 import { splitIndex, type GroundTrackPoint } from '../../core/orbit/ground-track';
 import type { ObserverLocation } from '../../types/observer';
 import { CATEGORY_COLORS } from '../../utils/category-colors';
 import type { MapModel, MapSatellite } from './map-model';
-import { MAX_LAT_DEG, MAX_Y, mercatorY, projector, worldCopies, type MapView, type Projector, type Viewport } from './mercator';
+import { mapRect, MAX_LAT_DEG, mercatorY, projector, worldCopies, type MapRect, type MapView, type Projector, type Viewport } from './mercator';
 
 /** Same palette as the former 3D globe's land texture. */
 export const MAP_STYLE = {
@@ -18,6 +20,7 @@ export const MAP_STYLE = {
   coast: '#3a4d6c',
   grid: 'rgba(124, 138, 161, 0.14)',
   gridMajor: 'rgba(124, 138, 161, 0.32)',
+  edge: 'rgba(124, 138, 161, 0.4)',
 } as const;
 
 /** Overlay colors. Mirror the design tokens in index.css. */
@@ -89,25 +92,35 @@ function setWorldTransform(ctx: CanvasRenderingContext2D, view: MapView, vp: Vie
   return p.scale;
 }
 
+/** Clips later drawing to the map rectangle (in CSS pixels). Pair with `ctx.restore()`. */
+function clipToMap(ctx: CanvasRenderingContext2D, r: MapRect, dpr: number): void {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.beginPath();
+  ctx.rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+  ctx.clip();
+}
+
 export function drawBase(ctx: CanvasRenderingContext2D, view: MapView, vp: Viewport, dpr: number, land: LandPaths | null): void {
   const p = projector(view, vp);
+  const r = mapRect(view, vp);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, vp.width, vp.height);
   ctx.fillStyle = MAP_STYLE.ocean;
-  ctx.fillRect(0, 0, vp.width, vp.height);
+  ctx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+  clipToMap(ctx, r, dpr);
 
   // Graticule every 15 degrees; equator and prime meridian slightly stronger.
   ctx.lineWidth = 1;
-  const top = Math.max(0, p.worldY(MAX_Y));
-  const bottom = Math.min(vp.height, p.worldY(-MAX_Y));
   for (let lon = -180; lon < 180; lon += 15) {
     ctx.strokeStyle = lon === 0 ? MAP_STYLE.gridMajor : MAP_STYLE.grid;
     const x0 = p.x(lon);
     ctx.beginPath();
     for (const x of [x0, x0 - p.worldWidth, x0 + p.worldWidth]) {
-      if (x < -1 || x > vp.width + 1) continue;
+      if (x < r.left - 1 || x > r.right + 1) continue;
       const sx = Math.round(x) + 0.5;
-      ctx.moveTo(sx, top);
-      ctx.lineTo(sx, bottom);
+      ctx.moveTo(sx, r.top);
+      ctx.lineTo(sx, r.bottom);
     }
     ctx.stroke();
   }
@@ -115,22 +128,31 @@ export function drawBase(ctx: CanvasRenderingContext2D, view: MapView, vp: Viewp
     ctx.strokeStyle = lat === 0 ? MAP_STYLE.gridMajor : MAP_STYLE.grid;
     const sy = Math.round(p.y(lat)) + 0.5;
     ctx.beginPath();
-    ctx.moveTo(0, sy);
-    ctx.lineTo(vp.width, sy);
+    ctx.moveTo(r.left, sy);
+    ctx.lineTo(r.right, sy);
     ctx.stroke();
   }
 
-  if (!land) return;
-  for (const k of worldCopies(view, vp, -Math.PI, Math.PI)) {
-    const s = setWorldTransform(ctx, view, vp, dpr, k);
-    ctx.fillStyle = MAP_STYLE.land;
-    ctx.fill(land.fill, 'evenodd');
-    ctx.strokeStyle = MAP_STYLE.coast;
-    ctx.lineWidth = 1 / s;
-    ctx.lineJoin = 'round';
-    ctx.stroke(land.coast);
+  if (land) {
+    for (const k of worldCopies(view, vp, -Math.PI, Math.PI)) {
+      const s = setWorldTransform(ctx, view, vp, dpr, k);
+      ctx.fillStyle = MAP_STYLE.land;
+      ctx.fill(land.fill, 'evenodd');
+      ctx.strokeStyle = MAP_STYLE.coast;
+      ctx.lineWidth = 1 / s;
+      ctx.lineJoin = 'round';
+      ctx.stroke(land.coast);
+    }
   }
+  ctx.restore();
+
+  // Outline the map where it does not reach the panel edge.
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (r.left > 0 || r.right < vp.width || r.top > 0 || r.bottom < vp.height) {
+    ctx.strokeStyle = MAP_STYLE.edge;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.round(r.left) + 0.5, Math.round(r.top) + 0.5, Math.round(r.right - r.left) - 1, Math.round(r.bottom - r.top) - 1);
+  }
 }
 
 /** A drawn satellite marker, for hit testing. */
@@ -157,6 +179,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, view: MapView, vp: Vi
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, vp.width, vp.height);
   const p = projector(view, vp);
+  const r = mapRect(view, vp);
+  clipToMap(ctx, r, dpr);
   const selected = model.satellites.find((s) => s.record.noradId === selectedId && s.state) ?? null;
   const others = model.satellites.filter((s) => s !== selected && s.state);
 
@@ -180,7 +204,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, view: MapView, vp: Vi
   const hits: MarkerHit[] = [];
   for (const sat of others) hits.push(...drawMarker(ctx, p, vp, sat, false, input));
   if (selected) hits.push(...drawMarker(ctx, p, vp, selected, true, input));
-  return hits;
+  ctx.restore();
+  // Markers clipped away in the margin are not clickable.
+  return hits.filter((h) => h.x >= r.left && h.x <= r.right && h.y >= r.top && h.y <= r.bottom);
 }
 
 function drawFootprint(ctx: CanvasRenderingContext2D, view: MapView, vp: Viewport, dpr: number, sat: MapSatellite, selected: boolean): void {
