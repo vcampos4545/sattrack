@@ -364,8 +364,7 @@ open polylines. The map handles the wrap itself.
 
 Base map: [Natural Earth](https://www.naturalearthdata.com/) 1:110m land
 polygons (public domain), stored compactly in
-`src/assets/geo/ne-110m-land.json` and loaded lazily. Same style as before:
-dark ocean, blue-grey land with a lighter coastline, and a 15-degree
+`src/assets/geo/ne-110m-land.json` and loaded lazily. Dark ocean, blue-grey land with a lighter coastline, and a 15-degree
 graticule. The artificial edges Natural Earth adds at the antimeridian and
 around Antarctica are filled but not stroked, so no seam shows on the
 wrapping map.
@@ -767,8 +766,8 @@ objects:
 | "All visible" orbit paths | orbit-sampling worker, started on first use | when the set, length or simulation window changes |
 | Catalog download, parse, SGP4 validation, merge | main thread (async I/O) | launch (cache first), group toggles, refresh |
 | Pass prediction | pass worker | selection, observer, element-set or settings change, or when a pass ends |
-| Text panels | React, 1 to 2 Hz | selectors on stable store slices; 3D views read the clock in their frame loop instead of re-rendering |
-| Ground-track colors and footprint outline | main thread | when they change (every frame in fast playback), written into the existing GPU buffers |
+| Text panels | React, 1 to 2 Hz | selectors on stable store slices; the 3D globe and the ground-track map read the clock in their frame loop instead of re-rendering |
+| Ground-track map | main thread, per frame | one canvas loop outside React: propagates the drawn objects and redraws the overlay; the base map only when the view or size changes |
 
 Every worker has a main-thread fallback that runs the same code, so the app
 still works where module workers are unavailable (and in the unit tests).
