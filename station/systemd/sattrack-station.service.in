@@ -1,0 +1,31 @@
+# systemd unit template for the sattrack station. See station/README.md.
+#
+# Do not copy this file by hand. Install it with:
+#   systemd/install-service.sh
+# which fills in the user, their home and this checkout's location, writes
+# /etc/systemd/system/sattrack-station.service, and enables the service.
+#
+# Optional settings go in /etc/default/sattrack-station (the installer never
+# touches it):
+#   SATTRACK_STATION_TOKEN=some-long-random-string
+#   SATTRACK_STATION_ARGS=--allow-origin http://192.168.1.20:5173 --min-free-mb 1024
+
+[Unit]
+Description=sattrack station (RTL-SDR spectrum and IQ recorder)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=plugdev
+WorkingDirectory=@STATION_DIR@
+EnvironmentFile=-/etc/default/sattrack-station
+ExecStart="@STATION_DIR@/.venv/bin/sattrack-station" --recordings-dir "@HOME@/sattrack-recordings" $SATTRACK_STATION_ARGS
+Restart=on-failure
+RestartSec=5
+# Stop gives a recording time to flush and close its files.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

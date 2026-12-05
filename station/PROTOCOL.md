@@ -79,7 +79,7 @@ with `meta_name: null` and most fields `null`. `center_freq_hz` is the
 frequency at the start; `retunes` counts later frequency changes (see the
 sidecar's `captures`).
 
-**Disk**: `{"path": "/home/pi/sattrack-recordings", "free_bytes": 9045270528, "total_bytes": 31268536320, "min_free_bytes": 536870912}`.
+**Disk**: `{"path": "/home/station/sattrack-recordings", "free_bytes": 9045270528, "total_bytes": 31268536320, "min_free_bytes": 536870912}`.
 
 ## WebSocket
 

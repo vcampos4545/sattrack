@@ -129,19 +129,23 @@ the Station view.
 
 ### 5. Start on boot (systemd)
 
-[`systemd/sattrack-station.service`](systemd/sattrack-station.service) assumes
-user `pi` and the repo in `/home/pi/sattrack`; edit `User` and the paths if
-yours differ.
+Run the installer from the `station` directory as the user who owns the
+checkout (it asks for sudo). It writes
+`/etc/systemd/system/sattrack-station.service` from
+[`systemd/sattrack-station.service.in`](systemd/sattrack-station.service.in),
+filled in with your user name, your home directory and this checkout's
+location, then enables and starts the service. Recordings go to that user's
+`~/sattrack-recordings`. Run it again after moving the checkout; it is safe to
+repeat.
 
 ```sh
-sudo cp systemd/sattrack-station.service /etc/systemd/system/
-# Optional: token and extra options
+# Optional, first: token and extra options (the installer never changes this file)
 sudo tee /etc/default/sattrack-station <<'EOF'
 SATTRACK_STATION_TOKEN=change-me-to-a-long-random-string
 SATTRACK_STATION_ARGS=--allow-origin http://192.168.1.20:5173
 EOF
-sudo systemctl daemon-reload
-sudo systemctl enable --now sattrack-station
+systemd/install-service.sh
+systemd/install-service.sh --print         # only show the unit it would write
 journalctl -u sattrack-station -f          # logs
 ```
 
@@ -277,5 +281,5 @@ sattrack_station/
   sources.py    real RTL-SDR source and the simulator
   rtlsdr.py     minimal ctypes binding for librtlsdr
 tests/          pytest suites
-systemd/        unit file
+systemd/        unit template and installer
 ```
