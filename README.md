@@ -15,7 +15,7 @@ What it does:
   add or remove objects; CelesTrak groups on demand.
 - **Observer location** from the browser, an offline place search, or manual
   latitude / longitude / altitude.
-- **Ground track and footprint** on a 2D Mercator map, with the true
+- **Ground track and footprint** on a second globe, with the true
   minimum-elevation coverage contour and observer visibility. With "Tracked
   only" on, every Tracked-list object is drawn at once.
 - **Upcoming passes** (AOS, LOS, max elevation, azimuths, direction,
@@ -298,14 +298,14 @@ hour ticks across DST and half-hour zones, rows per satellite) is in
 
 ## Ground track and footprint
 
-![Ground track and footprint panel: the whole Mercator world fitted to the panel, ISS track over the southern Indian Ocean with its 0 degree footprint, and other Tracked-list objects drawn in their category colors](docs/screenshots/ground-track.png)
+![Ground track and footprint panel: Earth-fixed globe following the ISS over the southern Indian Ocean with its track and 0 degree footprint, and other Tracked-list objects such as METOP-B with their tracks, footprints and names in their category colors](docs/screenshots/ground-track.png)
 
-The panel under the selected-object strip is a 2D Web Mercator map drawn on a
-canvas (`components/ground-track/`, no WebGL needed). It shows:
+The panel under the selected-object strip is a second, Earth-fixed Three.js
+globe (`components/ground-track/`). It shows:
 
 - **Ground track**: the sub-satellite point over time, half an orbit of
   history (grey, fading) and 1 to 3 orbits ahead (cyan, with direction
-  arrows). Points come from `computeGroundTrack` (`core/orbit/ground-track.ts`):
+  cones). Points come from `computeGroundTrack` (`core/orbit/ground-track.ts`):
   SGP4 state at each sample time, rotated TEME -> ECEF by GMST at that same
   time, then converted to WGS84 latitude/longitude. Using each sample's own
   GMST is what accounts for the Earth's rotation; the ISS track shifts about
@@ -334,43 +334,43 @@ canvas (`components/ground-track/`, no WebGL needed). It shows:
 Ground track and footprint are different things: the track is where the
 satellite is over time, the footprint is who can see it right now.
 
-Tracked objects. Normally the map shows only the selected object. With the
+Tracked objects. Normally the globe shows only the selected object. With the
 "Tracked only" filter on, it also draws every visible Tracked-list object (up
 to 64): sub-satellite point with its name, ground track and footprint, each in
 its category color. The selected object keeps the colors above, is drawn on
-top and drives the readout. Click a marker to select that object.
+top and drives the readout. Click a marker to select that object. Names and
+click targets follow the markers on the side of the globe facing the camera.
 
-Map and view. `mercator.ts` holds the projection math (tested in
-`src/tests/ground-track/mercator.test.ts`). Latitude is clipped at +/-85.05
-degrees, the Web Mercator square. The default view fits that whole square
-inside the panel, so the entire world is visible without panning; in a wide
-panel it is centered with empty margins at the sides. The fit is recomputed
-when the panel resizes. Scroll to zoom in, drag to pan; zooming out stops at
-the fitted view. The map wraps east-west, so any longitude can be centered and
-tracks and footprints that cross the date line are drawn on both sides. A
-footprint that contains a pole is closed along the top or bottom edge of the
-map so its fill covers the polar cap. "Follow" keeps the selected sub-point
-centered; dragging the map turns it off.
+View. Drag to rotate, scroll to zoom. "Follow" keeps the camera over the
+selected sub-point, easing toward it when the selection changes; dragging the
+globe turns it off.
 
-Update rates (`map-model.ts`). Everything runs in one animation-frame loop
-outside React. Each frame propagates every drawn object once (SGP4). Track
-samples are regenerated only when simulation time leaves the current window
-(the window widens with the playback rate). Footprints are recomputed when an
-object has moved more than 5 km (selected, 128 boundary points) or 25 km
-(others, 64 points), or the mask changes. Non-selected objects share a
-per-frame budget of footprint and track rebuilds, so a long Tracked list or
-fast playback cannot stall a frame. The text readout refreshes at 2 Hz.
+Update rates (`track-model.ts`). Each frame propagates every drawn object
+once (SGP4), before anything draws. Track samples are regenerated only when
+simulation time leaves the current window (the window widens with the
+playback rate); the past/future color split is recomputed when time crosses a
+sample. Footprints are recomputed when an object has moved more than 5 km
+(selected, 128 boundary points) or 25 km (others, 64 points), or the mask
+changes. Non-selected objects share a per-frame budget of footprint and track
+rebuilds, so a long Tracked list or fast playback cannot stall a frame. The
+text readout refreshes at 2 Hz.
+
+Drawing (`tracked-layers.tsx` for the other objects). The selected object has
+its own track line, footprint and marker. All the other objects share one
+draw call per layer: one merged line for their tracks, one merged outline and
+one merged fill for their footprints, and instanced markers. Only the part of
+a merged buffer that changed is written and uploaded. Colors and footprint
+outlines that change every frame in fast playback are written into the
+existing GPU buffers (`line-buffers.ts`).
 
 `splitAtAntimeridian` splits a track into runs that do not jump across
-+/-180 degrees, with interpolated crossing points, for consumers that need
-open polylines. The map handles the wrap itself.
++/-180 degrees, with interpolated crossing points, for any 2D map consumer.
+The 3D globe does not need it.
 
 Base map: [Natural Earth](https://www.naturalearthdata.com/) 1:110m land
 polygons (public domain), stored compactly in
-`src/assets/geo/ne-110m-land.json` and loaded lazily. Dark ocean, blue-grey
-land with a lighter coastline, and a 15-degree graticule. The artificial edges
-Natural Earth adds at the antimeridian and around Antarctica are filled but
-not stroked, so no seam shows on the wrapping map.
+`src/assets/geo/ne-110m-land.json`, loaded lazily and rasterized to an
+equirectangular canvas texture with a 15-degree graticule.
 
 ## Primary globe and catalog search
 
@@ -527,7 +527,7 @@ Station view is open; all of its state lives in stores.
 | Primary globe | `components/globe/EarthGlobe.tsx` |
 | Search | `components/satellite/SatelliteSearch.tsx` |
 | Selected-object strip (working) | `components/satellite/SatelliteInfo.tsx` |
-| Ground track and footprint | `components/ground-track/GroundTrackMap.tsx` |
+| Ground track and footprint | `components/ground-track/GroundTrackGlobe.tsx` |
 | Sky plot | `components/sky-plot/SkyPlot.tsx` |
 | Upcoming passes | `components/passes/UpcomingPasses.tsx` |
 | Pass timeline (Tracked only) | `components/passes/PassTimeline.tsx` |
@@ -687,11 +687,10 @@ initialization are dropped and counted, never patched.
 
 **Errors.** Each dashboard panel and each header drawer has its own error
 boundary: a crash shows the panel name, the message and a Retry button, and
-the rest of the dashboard keeps working. The 3D globe checks for WebGL
+the rest of the dashboard keeps working. The two 3D views check for WebGL
 first and say so when it is missing, show the renderer error if creating the
 WebGL context fails, and offer a Retry when the GPU drops the context.
-Passes, the sky plot, the ground-track map and the selected-object data do
-not need WebGL.
+Passes, the sky plot and the selected-object data do not need WebGL.
 Geolocation failures (no API, insecure context, denied, no fix, timeout) each
 have their own message in the location panel. Catalog, storage and WebGL
 problems are logged to the console with a `[catalog]`, `[storage]`,
@@ -738,11 +737,11 @@ the production build in Chromium with software WebGL and check that:
   reset to defaults persists;
 - offline with no cache shows the error and Retry recovers;
 - offline with an expired cache falls back to it and says so;
-- without WebGL, the 3D globe explains why and the other panels, including
-  the ground-track map, still work.
+- without WebGL, both 3D views explain why and the other panels still work.
 - the Tracked-list pass timeline has a row per tracked object, pass blocks
   with a hover tooltip, selects a pass on click, scrolls sideways on a narrow
-  screen, and goes away when "Tracked only" is turned off.
+  screen, and goes away when "Tracked only" is turned off; the ground-track
+  globe draws the whole list while it is on.
 - the Station view against the real station service with its simulated SDR
   (started on a free port by the test): connect, spectrum frames drawn,
   preset, typed and Shift+click tuning, FM audio (the tone that reaches the
@@ -769,8 +768,9 @@ objects:
 | "All visible" orbit paths | orbit-sampling worker, started on first use | when the set, length or simulation window changes |
 | Catalog download, parse, SGP4 validation, merge | main thread (async I/O) | launch (cache first), group toggles, refresh |
 | Pass prediction | pass worker | selection, observer, element-set or settings change, or when a pass ends |
-| Text panels | React, 1 to 2 Hz | selectors on stable store slices; the 3D globe and the ground-track map read the clock in their frame loop instead of re-rendering |
-| Ground-track map | main thread, per frame | one canvas loop outside React: propagates the drawn objects and redraws the overlay; the base map only when the view or size changes |
+| Text panels | React, 1 to 2 Hz | selectors on stable store slices; 3D views read the clock in their frame loop instead of re-rendering |
+| Ground-track objects | main thread, per frame | every drawn object propagated once per frame; footprint and track rebuilds for non-selected objects share a per-frame budget |
+| Ground-track colors and footprint outlines | main thread | when they change (every frame in fast playback), written into the existing GPU buffers |
 
 Every worker has a main-thread fallback that runs the same code, so the app
 still works where module workers are unavailable (and in the unit tests).
