@@ -115,7 +115,7 @@ describe('server messages', () => {
 
   it('parses ack and error with ids', () => {
     expect(parseServerMessage(JSON.stringify({ type: 'ack', id: 3, settings: WIRE_SETTINGS }))).toMatchObject({ type: 'ack', id: 3, settings: { fftSize: 2048 } });
-    expect(parseServerMessage('{"type":"ack","id":4}')).toEqual({ type: 'ack', id: 4, settings: null, recording: null, schedule: null });
+    expect(parseServerMessage('{"type":"ack","id":4}')).toEqual({ type: 'ack', id: 4, settings: null, recording: null, schedule: null, decode: null });
     expect(parseServerMessage('{"type":"error","id":5,"code":"invalid_setting","message":"bad","field":"ppm"}')).toEqual({
       type: 'error',
       id: 5,

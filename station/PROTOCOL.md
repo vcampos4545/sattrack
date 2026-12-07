@@ -3,8 +3,9 @@
 The station is an HTTP server with one WebSocket endpoint. The WebSocket
 carries control commands, status, binary spectrum frames and demodulated FM
 audio. Plain HTTP lists,
-downloads and deletes recordings. Raw IQ never goes over the network while
-streaming; it only leaves the Pi when you download a finished recording.
+downloads and deletes recordings and the images decoded from them. Raw IQ
+never goes over the network while streaming; it only leaves the Pi when you
+download a finished recording.
 
 All clients share one device: a change made by one client is broadcast to all.
 
@@ -39,7 +40,10 @@ the port to the internet.
 | `GET /api/recordings` | yes | `{"recordings": [Recording...], "disk": Disk}`, newest first |
 | `GET /api/recordings/{name}` | yes | The data file as an attachment. `409` while that recording is still being written. |
 | `GET /api/recordings/{name}/meta` | yes | The `.sigmf-meta` sidecar (JSON). `404` if the file has none. |
-| `DELETE /api/recordings/{name}` | yes | Deletes the data file and its sidecar: `{"deleted": [names]}`. `409` while recording. Broadcasts `recordings_changed`. |
+| `DELETE /api/recordings/{name}` | yes | Deletes the data file and its sidecar: `{"deleted": [names]}`. `409` while recording or while its decode is queued or running. Broadcasts `recordings_changed`. Decoded images are not touched. |
+| `GET /api/decodes` | yes | `{"decodes": [Decode...], "decode": DecodeState}`, newest first. `404` on a station that does not decode. See [Decoding on the station](#decoding-on-the-station). |
+| `GET /api/decodes/{id}/files/{path}` | yes | A file of a decode: an image (`.png`, `.jpg`), `satdump.log` or a `.json`. Inline; with `?download=1` as an attachment. `404` for anything else. |
+| `DELETE /api/decodes/{id}` | yes | Deletes a decode's directory (images, log, result): `{"deleted": [id]}`. `409` while it is queued or running. The recording is not touched. |
 
 `{name}` is the data file name exactly as listed. Names with path parts are
 refused with `400`. Errors use FastAPI's shape: `{"detail": "message"}` with
@@ -66,9 +70,17 @@ refused with `400`. Errors use FastAPI's shape: `{"detail": "message"}` with
   "missing_data": false,
   "active": false,
   "retunes": 0,
-  "pass": null
+  "pass": null,
+  "decode": null
 }
 ```
+
+`decode` is `null` unless the recording was queued for decoding or decoded:
+`{"id": "2026-12-01_16-04-56_1024000SPS_137900000Hz", "status": "succeeded",
+"pipeline": "meteor_m2-x_lrpt", "images": 12, "raw_deleted": true, "error":
+null}` (`status` as in [Decode](#decoding-on-the-station)). After a successful
+decode the raw file may be gone: then `missing_data` is `true`,
+`size_bytes` is `null` and `decode.raw_deleted` says why.
 
 `pass` is set for automatic recordings: `{"satellite_name": "METEOR-M2 3",
 "norad_id": 57166, "aos": "2026-12-01T16:05:06.300Z", "los":
@@ -143,13 +155,16 @@ only as close code 1006, which looks the same as "station offline".
   "settings": Settings,
   "device": Device,
   "status": Status,
-  "schedule": Schedule or null
+  "schedule": Schedule or null,
+  "decode": DecodeState or null
 }
 ```
 
 A client must check `protocol` and stop if it does not support it. `audio` was
 added within protocol 1: a station without it has no `capabilities.audio` and
-none of the FM settings below, and refuses an audio subscription.
+none of the FM settings below, and refuses an audio subscription. `decode` was
+added the same way: `null` or absent on a station that does not decode (see
+[Decoding on the station](#decoding-on-the-station)).
 
 **Settings** (the shared state; also sent alone as `{"type": "settings", "settings": Settings}` whenever any client changes it, or when the device reopens):
 
@@ -264,13 +279,19 @@ from the schedule"` or `"skipped by user"`, and a manual one they displace with
 **`schedule`** `{"schedule": Schedule}`: the automatic recording schedule
 changed (see [Automatic recording](#automatic-recording)).
 
-**`recordings_changed`**: the list changed (started, stopped, deleted); fetch
-`GET /api/recordings` again.
+**`recordings_changed`**: the list changed (started, stopped, deleted, a
+decode queued or finished); fetch `GET /api/recordings` again.
+
+**`decode`** `{"decode": DecodeState}`: the decoder's state changed (a job was
+queued, started, finished or cancelled; SatDump appeared or went missing).
+
+**`decodes_changed`**: a decode started, finished or was deleted; fetch
+`GET /api/decodes` again.
 
 **`ack`** `{"id": <id>, ...}` answers a request. A `set` ack carries
 `settings`; `record_start` and `record_stop` acks carry `recording`
 (`null` for a stop when nothing was recording); `schedule_*` acks carry
-`schedule`.
+`schedule`; `decode_*` acks carry `decode`.
 
 **`error`** `{"id": <id or null>, "code": "...", "message": "...", "field": "..." or null}`.
 Codes: `bad_json`, `bad_message`, `too_large`, `unknown_type`, `bad_format`,
@@ -290,10 +311,12 @@ Every request may carry an `id` (number or string), echoed in its `ack` or
 | `{"type": "record_start", "id": 2, "format": "cu8"}` | Start recording in `cu8`, `cs16`, `cf32` or `wav`. Fails if already recording, the SDR is not connected, or free space is below the minimum. |
 | `{"type": "record_stop", "id": 3}` | Stop. The ack comes after the file and sidecar are complete. |
 | `{"type": "subscribe", "id": 4, "spectrum": false, "audio": true}` | Turn spectrum frames or audio on or off for this client. Either field alone leaves the other as it is. |
-| `{"type": "schedule_set", "id": 6, "params": {"enabled": true}}` | Change any subset of `enabled`, `observer`, `lead_s`, `trail_s`, `when_recording`. |
+| `{"type": "schedule_set", "id": 6, "params": {"enabled": true}}` | Change any subset of `enabled`, `observer`, `lead_s`, `trail_s`, `when_recording`, `decode_after_pass`, `delete_raw_after_decode`. |
 | `{"type": "schedule_satellite", "id": 7, "satellite": {"norad_id": 57166, "priority": 60}}` | Add a satellite, or change some settings of a scheduled one. |
 | `{"type": "schedule_remove", "id": 8, "norad_id": 57166}` | Remove a satellite. |
 | `{"type": "schedule_pass", "id": 9, "norad_id": 57166, "aos": "...", "action": "skip"}` | Decide one pass: `skip`, `take_over` (stop a manual recording) or `auto` (undo). `aos` is the pass's string as sent. |
+| `{"type": "decode_recording", "id": 10, "name": "....cu8", "pipeline": "meteor_m2-x_lrpt"}` | Queue a recording for decoding on the station. `pipeline` is optional for an automatic recording (its satellite's pipeline, else the default for its name) and required otherwise. Fails (`failed`) if SatDump is missing, the raw file is gone, it is still recording, or it is already queued. |
+| `{"type": "decode_cancel", "id": 11, "name": "....cu8"}` | Remove a queued decode, or stop the running one. The raw file stays. |
 | `{"type": "ping", "id": 5}` | Answered with `pong`. |
 
 Retuning during a recording is allowed: the sidecar gets a new capture
@@ -375,11 +398,13 @@ protocol 1: an older station sends no `schedule` and answers `unknown_type`.
   "observer": {"latitude_deg": 40.015, "longitude_deg": -105.27, "altitude_m": 1655, "label": "Boulder"},
   "lead_s": 10, "trail_s": 10,
   "when_recording": "wait",
+  "decode_after_pass": true, "delete_raw_after_decode": true,
   "satellites": [
     {
       "norad_id": 57166, "name": "METEOR-M2 3", "enabled": true, "priority": 60,
       "center_freq_hz": 137900000, "sample_rate_hz": 1024000, "format": "cu8",
       "gain_mode": "manual", "gain_db": 33.8, "bias_tee": false, "min_elevation_deg": 15,
+      "decode_pipeline": "meteor_m2-x_lrpt",
       "elements": {"epoch": "2026-12-02T12:23:47.156Z", "fetched_at": "2026-12-02T17:33:09.395Z", "error": null}
     }
   ],
@@ -407,6 +432,15 @@ protocol 1: an older station sends no `schedule` and answers `unknown_type`.
   are what it would record.
 - `recent`: the last 30 passes that ended, newest first: `recorded`, `missed`
   (should have been recorded, `reason` says why not) or `skipped`.
+- `decode_pipeline`: the SatDump pipeline the satellite's passes are decoded
+  with on the station, or `null` for none. A satellite added without one gets
+  `meteor_m2-x_lrpt` if its name is a Meteor-M2-x (`METEOR-M2 3`), else `null`.
+  Any SatDump pipeline id is accepted (lower case letters, digits, `_`, `-`,
+  `.`, at most 64 characters).
+- `decode_after_pass` (default `true`): decode each recorded pass of a
+  satellite with a pipeline. `delete_raw_after_decode` (default `true`): delete
+  the raw IQ file after a successful decode. Both are absent on a station that
+  does not decode.
 
 **Passes.** SGP4 from the cached elements, geometric elevation. AOS and LOS are
 the horizon crossings. A pass is recorded from `aos - lead_s` to
@@ -443,6 +477,116 @@ satellites, kept in `elements.json` in `--state-dir`, and refreshed 6 hours
 after the last download. No request for an object is made within 2 hours of the
 last one that reached CelesTrak, even after an error or a restart. Without a
 network the cached elements stay in use and it tries again every 15 minutes.
+
+## Decoding on the station
+
+The station runs SatDump's command line on the Pi, so a pass becomes images
+without downloading the raw IQ. Additive to protocol 1: an older station sends
+no `decode` in `hello`, answers `unknown_type` to `decode_*` and `404` to
+`/api/decodes`.
+
+**When.** After a pass's recording ends, each file of it is queued if
+`decode_after_pass` is on and the satellite has a `decode_pipeline`. Any
+recording can be queued by hand with `decode_recording`. Jobs run one at a
+time, in order, under `nice -n 19` and `ionice -c 3` (idle I/O) where those
+exist, and a job starts only while nothing is being recorded, so decoding
+never takes samples, disk or the SDR from a recording or the next pass. The
+queue is kept in `decode-queue.json` in `--state-dir`: after a restart pending
+jobs resume, and one cut off by the restart runs again from the start. A job
+that runs longer than `--decode-timeout-min` (default 60) is stopped and
+fails.
+
+**Command.** SatDump 1.x offline processing:
+
+```sh
+satdump <pipeline> baseband <recording> <recordings>/decoded/<id> \
+  --samplerate <rate> --baseband_format <cu8|cs16|cf32|w16> --frequency <hz>
+```
+
+Rate, frequency and format come from the sidecar (else the file name and
+extension). A `wav` recording is SatDump's `w16`. `<id>` is the recording's
+name without its extension.
+
+**Success** means SatDump exited with 0 AND at least one image (`.png`,
+`.jpg`, `.jpeg`) is in the output directory. Only then, if
+`delete_raw_after_decode` is on, is the raw data file deleted. The SigMF sidecar
+is always kept, and gets a `sattrack:decode` entry: `{"status", "pipeline",
+"finished_at", "error", "raw_deleted", "products": "decoded/<id>", "images"}`.
+On failure, or when the job is cancelled or times out, the raw file stays and
+the end of SatDump's output is kept in the result.
+
+**SatDump missing.** The station looks for `--satdump` (default `satdump` on
+`PATH`) at startup, every 30 seconds and before queuing. Without it
+`DecodeState.available` is `false` and `error` says what to do; passes are not
+queued, `decode_recording` fails, raw files are kept, and jobs already queued
+wait until it is installed.
+
+**DecodeState**:
+
+```json
+{
+  "available": true,
+  "satdump": "/usr/bin/satdump",
+  "error": null,
+  "running": Job + {"started_at": "2026-12-01T16:19:12.100Z"} or null,
+  "queue": [Job...],
+  "pipelines": [{"id": "meteor_m2-x_lrpt", "label": "METEOR M2-x LRPT 72k"}, ...]
+}
+```
+
+`queue` does not include the running job. `pipelines` are the ones offered in
+the app: `meteor_m2-x_lrpt`, `meteor_m2-x_lrpt_80k`, `noaa_apt`,
+`meteor_hrpt`, `noaa_hrpt`, `metop_ahrpt`.
+
+**Job**:
+
+```json
+{
+  "id": "2026-12-01_16-04-56_1024000SPS_137900000Hz_METEOR-M2-3_57166",
+  "name": "2026-12-01_16-04-56_1024000SPS_137900000Hz_METEOR-M2-3_57166.cu8",
+  "pipeline": "meteor_m2-x_lrpt",
+  "format": "cu8",
+  "sample_rate_hz": 1024000,
+  "center_freq_hz": 137900000,
+  "automatic": true,
+  "queued_at": "2026-12-01T16:19:02.300Z",
+  "satellite_name": "METEOR-M2 3",
+  "norad_id": 57166
+}
+```
+
+`automatic` is true when the schedule queued it after the pass;
+`satellite_name` and `norad_id` are `null` for a manual recording.
+
+**Decode** (entry of `GET /api/decodes`): the Job fields, plus
+
+```json
+{
+  "status": "succeeded",
+  "started_at": "2026-12-01T16:19:12.100Z",
+  "finished_at": "2026-12-01T16:23:40.512Z",
+  "exit_code": 0,
+  "error": null,
+  "images": ["MSU-MR/msu_mr_rgb_221.png", "MSU-MR/MSU-MR-1.png"],
+  "raw_deleted": true,
+  "log_tail": ["..."],
+  "has_log": true
+}
+```
+
+- `status`: `running`, `succeeded`, `failed`, `queued` (cut off by a restart,
+  waiting to run again) or `interrupted` (cut off and no longer queued).
+- `error`: why it failed: `"SatDump exited with code 1"`, `"SatDump finished
+  but made no image (no signal decoded?)"`, `"cancelled"`, `"SatDump took
+  longer than 60 min and was stopped"`, `"the raw file is missing"`, `"could
+  not start SatDump: ..."`.
+- `images`: paths relative to the decode, composites (names with `rgb` or
+  `composite`) first. Fetch them from `/api/decodes/{id}/files/{path}`.
+- `log_tail`: the last 30 lines SatDump printed, without color codes.
+
+On disk: `<recordings>/decoded/<id>/` holds SatDump's output, `satdump.log`
+(the command, then everything SatDump printed) and `decode.json` (the Decode
+above). Decoded images stay until deleted (`DELETE /api/decodes/{id}`).
 
 ## Recordings on disk
 
@@ -496,7 +640,8 @@ network the cached elements stay in use and it tries again every 15 minutes.
 
   Automatic recordings have `sattrack:automatic: true` and
   `sattrack:satellite_name`, `sattrack:norad_id`, `sattrack:aos`,
-  `sattrack:los` and `sattrack:max_elevation_deg`.
+  `sattrack:los` and `sattrack:max_elevation_deg`. A decoded recording has
+  `sattrack:decode` (see [Decoding on the station](#decoding-on-the-station)).
 
   The data file keeps its native extension, so the sidecar names it with
   `core:dataset` (SigMF's non-conforming dataset field). A WAV capture also

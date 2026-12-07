@@ -27,6 +27,7 @@ import {
   type StationSettingsPatch,
   type StationStatus,
 } from '../services/station/protocol';
+import { parseDecodeList, type DecodeResult, type DecodeState } from '../services/station/decode';
 import { StationClient, type Ack, type PhaseInfo, type StationPhase } from '../services/station/station-client';
 import type { PassAction, SatelliteSettings, SchedulePatch, ScheduleState } from '../services/station/schedule';
 import { PERSIST_KEYS, safeLocalStorage } from '../services/storage';
@@ -85,6 +86,12 @@ export interface StationState {
   recordings: RecordingEntry[];
   recordingsState: RecordingsState;
   recordingsError: string | null;
+  /** The station's decoder (SatDump on the Pi), null when the station does not decode. */
+  decode: DecodeState | null;
+  /** Decoded passes on the station, newest first. */
+  decodes: DecodeResult[];
+  decodesState: RecordingsState;
+  decodesError: string | null;
   /** Last failed command (a rejected setting, a recording that could not start). */
   commandError: string | null;
 
@@ -98,6 +105,11 @@ export interface StationState {
   stopRecording(): Promise<boolean>;
   refreshRecordings(): Promise<void>;
   deleteRecording(name: string): Promise<boolean>;
+  refreshDecodes(): Promise<void>;
+  /** Queue a recording for decoding on the station. */
+  decodeRecording(name: string, pipeline?: string): Promise<boolean>;
+  cancelDecode(name: string): Promise<boolean>;
+  deleteDecode(id: string): Promise<boolean>;
   setSchedule(patch: SchedulePatch): Promise<boolean>;
   putScheduledSatellite(noradId: number, patch: Partial<SatelliteSettings>): Promise<boolean>;
   removeScheduledSatellite(noradId: number): Promise<boolean>;
@@ -113,6 +125,7 @@ const LIVE_RESET = {
   device: null,
   status: null,
   schedule: null,
+  decode: null,
 } satisfies Partial<StationState>;
 
 /**
@@ -122,7 +135,15 @@ const LIVE_RESET = {
 export function applyServerMessage(state: Pick<StationState, 'status'>, msg: ServerMessage): Partial<StationState> {
   switch (msg.type) {
     case 'hello':
-      return { server: msg.server, capabilities: msg.capabilities, settings: msg.settings, device: msg.device, status: msg.status, schedule: msg.schedule };
+      return {
+        server: msg.server,
+        capabilities: msg.capabilities,
+        settings: msg.settings,
+        device: msg.device,
+        status: msg.status,
+        schedule: msg.schedule,
+        decode: msg.decode,
+      };
     case 'settings':
       return { settings: msg.settings };
     case 'device':
@@ -131,6 +152,8 @@ export function applyServerMessage(state: Pick<StationState, 'status'>, msg: Ser
       return { status: msg.status };
     case 'schedule':
       return { schedule: msg.schedule };
+    case 'decode':
+      return { decode: msg.decode };
     case 'recording_started':
       return { status: state.status ? { ...state.status, recording: msg.recording } : state.status, lastStopped: null };
     case 'recording_stopped':
@@ -174,6 +197,8 @@ function getClient(): StationClient {
         if (offset !== null) useStationStore.setState({ clockOffsetMs: offset });
       }
       if (msg.type === 'recordings_changed') scheduleRefresh();
+      // After hello: the store knows by then whether the station decodes.
+      if (msg.type === 'decodes_changed' || msg.type === 'hello') scheduleDecodesRefresh();
     },
     onFrame: (frame) => spectrumListeners.forEach((l) => l(frame)),
     onAudio: (frame) => audioListeners.forEach((l) => l(frame)),
@@ -187,6 +212,16 @@ function scheduleRefresh(): void {
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     void useStationStore.getState().refreshRecordings();
+  }, 150);
+}
+
+let decodesTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDecodesRefresh(): void {
+  if (decodesTimer) clearTimeout(decodesTimer);
+  decodesTimer = setTimeout(() => {
+    decodesTimer = null;
+    void useStationStore.getState().refreshDecodes();
   }, 150);
 }
 
@@ -304,6 +339,9 @@ export const useStationStore = create<StationState>()(
       recordings: [],
       recordingsState: 'idle',
       recordingsError: null,
+      decodes: [],
+      decodesState: 'idle',
+      decodesError: null,
       commandError: null,
 
       setConnection: (patch) => set((s) => ({ connection: { ...s.connection, ...patch } })),
@@ -319,6 +357,9 @@ export const useStationStore = create<StationState>()(
           recordings: [],
           recordingsState: 'idle',
           recordingsError: null,
+          decodes: [],
+          decodesState: 'idle',
+          decodesError: null,
           commandError: null,
           lastStopped: null,
         });
@@ -327,7 +368,7 @@ export const useStationStore = create<StationState>()(
       },
 
       disconnect: () => {
-        set((s) => ({ connection: { ...s.connection, autoConnect: false }, recordings: [], recordingsState: 'idle' }));
+        set((s) => ({ connection: { ...s.connection, autoConnect: false }, recordings: [], recordingsState: 'idle', decodes: [], decodesState: 'idle' }));
         getClient().disconnect();
       },
 
@@ -386,6 +427,53 @@ export const useStationStore = create<StationState>()(
           return true;
         } catch (err) {
           set({ commandError: `Could not delete ${name}: ${errorText(err)}` });
+          return false;
+        }
+      },
+
+      refreshDecodes: async () => {
+        // An older station has no decoder (hello without `decode`) and answers 404.
+        if (get().phase !== 'connected' || !get().decode) return;
+        set({ decodesState: get().decodes.length ? 'ready' : 'loading' });
+        try {
+          const res = await stationFetch('/api/decodes');
+          const parsed = parseDecodeList(await res.json());
+          if (!parsed) throw new Error('Unexpected answer from the station');
+          set({ decodes: parsed, decodesState: 'ready', decodesError: null });
+        } catch (err) {
+          set({ decodesState: 'error', decodesError: errorText(err) });
+        }
+      },
+
+      decodeRecording: async (name, pipeline) => {
+        try {
+          const ack = await getClient().decodeRecording(name, pipeline);
+          set({ commandError: null, ...(ack.decode ? { decode: ack.decode } : {}) });
+          return true;
+        } catch (err) {
+          set({ commandError: `Could not decode ${name}: ${errorText(err)}` });
+          return false;
+        }
+      },
+
+      cancelDecode: async (name) => {
+        try {
+          const ack = await getClient().cancelDecode(name);
+          set({ commandError: null, ...(ack.decode ? { decode: ack.decode } : {}) });
+          return true;
+        } catch (err) {
+          set({ commandError: `Could not cancel the decode of ${name}: ${errorText(err)}` });
+          return false;
+        }
+      },
+
+      deleteDecode: async (id) => {
+        try {
+          await stationFetch(`/api/decodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          set((s) => ({ decodes: s.decodes.filter((d) => d.id !== id), commandError: null }));
+          return true;
+        } catch (err) {
+          set({ commandError: `Could not delete the images of ${id}: ${errorText(err)}` });
           return false;
         }
       },

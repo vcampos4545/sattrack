@@ -1,6 +1,8 @@
 import json
+import sys
 import time
 from collections import namedtuple
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,6 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from sattrack_station.demod import decode_audio_frame
 from sattrack_station.autorecord import AutoRecorder
+from sattrack_station.decode import Decoder
 from sattrack_station.elements import ElementsStore, OfflineError
 from sattrack_station.recording import Recorder
 from sattrack_station.server import MAX_QUEUED_AUDIO, Client, ProtocolError, ServerConfig, create_app, parse_client_message
@@ -24,8 +27,17 @@ Usage = namedtuple("Usage", "total used free")
 def make_client(tmp_path):
     clients = []
 
-    def make(schedule=False, **config):
+    def make(schedule=False, satdump=None, **config):
         station = Station(SimulatedSource(seed=5), Recorder(tmp_path, disk_usage=lambda _p: Usage(10**12, 0, 10**12)))
+        decoder = None
+        if satdump is not None:
+            decoder = Decoder(
+                tmp_path,
+                tmp_path / "state" / "decode-queue.json",
+                satdump=satdump,
+                active_recording=lambda: (st := station.recorder.status()) and st["name"],
+                poll_s=0.05,
+            )
         auto = None
         if schedule:
             state = tmp_path / "state"
@@ -33,8 +45,8 @@ def make_client(tmp_path):
             def offline(_id):
                 raise OfflineError("no network in tests")
 
-            auto = AutoRecorder(station, ElementsStore(state / "elements.json", fetch=offline), state / "schedule.json")
-        tc = TestClient(create_app(station, ServerConfig(**config), auto=auto))
+            auto = AutoRecorder(station, ElementsStore(state / "elements.json", fetch=offline), state / "schedule.json", decoder=decoder)
+        tc = TestClient(create_app(station, ServerConfig(**config), auto=auto, decoder=decoder))
         tc.__enter__()
         clients.append(tc)
         return tc
@@ -86,6 +98,9 @@ def test_parse_client_message():
         ('{"type":"schedule_set"}', "bad_message"),
         ('{"type":"schedule_remove","norad_id":true}', "bad_message"),
         ('{"type":"schedule_pass","norad_id":1,"aos":"x"}', "bad_message"),
+        ('{"type":"decode_recording"}', "bad_message"),
+        ('{"type":"decode_recording","name":"a.cu8","pipeline":5}', "bad_message"),
+        ('{"type":"decode_cancel","name":true}', "bad_message"),
         ('{"type":"ping","id":true}', "bad_message"),
         ('{"type":"ping","pad":"' + "x" * 20000 + '"}', "too_large"),
     ]:
@@ -389,3 +404,99 @@ def test_a_station_without_a_schedule_says_so(make_client):
         assert wait_connected(ws)["schedule"] is None
         ws.send_text(json.dumps({"type": "schedule_set", "id": 1, "params": {"enabled": True}}))
         assert recv_until(ws, "error")["code"] == "unknown_type"
+
+
+@pytest.fixture
+def fake_satdump(tmp_path):
+    path = tmp_path / "bin" / "satdump"
+    path.parent.mkdir()
+    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).with_name("fake_satdump.py")}" "$@"\n')
+    path.chmod(0o755)
+    return str(path)
+
+
+def record_a_little(ws):
+    ws.send_text(json.dumps({"type": "record_start", "id": 1, "format": "cu8"}))
+    name = recv_until(ws, "ack")["recording"]["name"]
+    time.sleep(0.3)
+    ws.send_text(json.dumps({"type": "record_stop", "id": 2}))
+    recv_until(ws, "ack")
+    return name
+
+
+def test_decode_a_recording_over_the_protocol(make_client, fake_satdump):
+    tc = make_client(schedule=True, satdump=fake_satdump)
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        hello = wait_connected(ws)
+        assert hello["decode"]["available"] is True and hello["decode"]["error"] is None
+        assert {"id": "meteor_m2-x_lrpt", "label": "METEOR M2-x LRPT 72k"} in hello["decode"]["pipelines"]
+        name = record_a_little(ws)
+        # A manual recording has no satellite: it needs a pipeline.
+        ws.send_text(json.dumps({"type": "decode_recording", "id": 3, "name": name}))
+        assert "choose a SatDump pipeline" in recv_until(ws, "error")["message"]
+        ws.send_text(json.dumps({"type": "decode_recording", "id": 4, "name": name, "pipeline": "fake_ok"}))
+        ack = recv_until(ws, "ack")
+        assert ack["decode"]["queue"][0]["name"] == name or ack["decode"]["running"]["name"] == name
+        # The worker runs it; the raw file is deleted after success.
+        for _ in range(100):
+            listing = tc.get("/api/decodes").json()
+            if listing["decodes"] and listing["decodes"][0]["status"] == "succeeded":
+                break
+            time.sleep(0.05)
+        (d,) = listing["decodes"]
+        assert d["name"] == name and d["raw_deleted"] is True and len(d["images"]) == 2
+        (rec,) = tc.get("/api/recordings").json()["recordings"]
+        assert rec["missing_data"] is True
+        assert rec["decode"] == {"id": d["id"], "status": "succeeded", "pipeline": "fake_ok", "images": 2, "raw_deleted": True, "error": None}
+        img = tc.get(f"/api/decodes/{d['id']}/files/{d['images'][0]}")
+        assert img.status_code == 200 and img.headers["content-type"] == "image/png"
+        assert "attachment" not in img.headers.get("content-disposition", "")
+        dl = tc.get(f"/api/decodes/{d['id']}/files/{d['images'][0]}?download=1")
+        assert "attachment" in dl.headers["content-disposition"]
+        assert tc.get(f"/api/decodes/{d['id']}/files/satdump.log").status_code == 200
+        assert tc.get(f"/api/decodes/{d['id']}/files/..%2F..%2Fstate%2Fdecode-queue.json").status_code == 404
+        assert tc.get(f"/api/decodes/{d['id']}/files/argv.json").status_code == 200
+        assert tc.get(f"/api/decodes/{d['id']}/files/nope.png").status_code == 404
+        # Its raw file is gone: decoding again is refused.
+        ws.send_text(json.dumps({"type": "decode_recording", "id": 5, "name": name, "pipeline": "fake_ok"}))
+        assert "not on the station" in recv_until(ws, "error")["message"]
+        ws.send_text(json.dumps({"type": "decode_cancel", "id": 6, "name": name}))
+        assert "not queued" in recv_until(ws, "error")["message"]
+        assert tc.delete(f"/api/decodes/{d['id']}").json() == {"deleted": [d["id"]]}
+        recv_until(ws, "decodes_changed")
+        assert tc.get("/api/decodes").json()["decodes"] == []
+        assert tc.delete(f"/api/decodes/{d['id']}").status_code == 404
+
+
+def test_schedule_carries_the_decode_settings(make_client, fake_satdump):
+    tc = make_client(schedule=True, satdump=fake_satdump)
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        schedule = wait_connected(ws)["schedule"]
+        assert (schedule["decode_after_pass"], schedule["delete_raw_after_decode"]) == (True, True)
+        ws.send_text(json.dumps({"type": "schedule_set", "id": 1, "params": {"delete_raw_after_decode": False}}))
+        assert recv_until(ws, "ack")["schedule"]["delete_raw_after_decode"] is False
+        ws.send_text(json.dumps({"type": "schedule_satellite", "id": 2, "satellite": {"norad_id": 57166, "name": "METEOR-M2 3"}}))
+        (sat,) = recv_until(ws, "ack")["schedule"]["satellites"]
+        assert sat["decode_pipeline"] == "meteor_m2-x_lrpt"
+
+
+def test_a_station_without_satdump_says_so(make_client, tmp_path):
+    tc = make_client(schedule=True, satdump=str(tmp_path / "nowhere" / "satdump"))
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        decode = wait_connected(ws)["decode"]
+        assert decode["available"] is False and "SatDump not found" in decode["error"]
+        name = record_a_little(ws)
+        ws.send_text(json.dumps({"type": "decode_recording", "id": 3, "name": name, "pipeline": "meteor_m2-x_lrpt"}))
+        err = recv_until(ws, "error")
+        assert err["code"] == "failed" and "SatDump not found" in err["message"]
+        (rec,) = tc.get("/api/recordings").json()["recordings"]
+        assert rec["decode"] is None and rec["missing_data"] is False
+
+
+def test_a_station_without_a_decoder_says_so(make_client):
+    tc = make_client()
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        assert wait_connected(ws)["decode"] is None
+        ws.send_text(json.dumps({"type": "decode_recording", "id": 1, "name": "a.cu8"}))
+        assert recv_until(ws, "error")["code"] == "unknown_type"
+    assert tc.get("/api/decodes").status_code == 404

@@ -32,6 +32,7 @@ import {
   type StationSettingsPatch,
   settingsPatchToWire,
 } from './protocol';
+import type { DecodeState } from './decode';
 import { satelliteToWire, schedulePatchToWire, type PassAction, type SatelliteSettings, type SchedulePatch, type ScheduleState } from './schedule';
 
 export type StationPhase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized' | 'forbidden-origin' | 'incompatible';
@@ -74,6 +75,7 @@ export interface Ack {
   settings: StationSettings | null;
   recording: RecordingStatus | null;
   schedule: ScheduleState | null;
+  decode: DecodeState | null;
 }
 
 /** A request the station answered with an error message. */
@@ -212,6 +214,16 @@ export class StationClient {
     return this.request({ type: 'schedule_pass', norad_id: noradId, aos, action });
   }
 
+  /** Decode a recording on the station. Without a pipeline the station picks its satellite's. */
+  decodeRecording(name: string, pipeline?: string): Promise<Ack> {
+    return this.request({ type: 'decode_recording', name, ...(pipeline ? { pipeline } : {}) });
+  }
+
+  /** Drop a queued decode, or stop the running one. */
+  cancelDecode(name: string): Promise<Ack> {
+    return this.request({ type: 'decode_cancel', name });
+  }
+
   /** Send a command and resolve with its ack. Rejects on an error reply, timeout or disconnect. */
   request(body: Record<string, unknown>): Promise<Ack> {
     if (!this.socket || this.phase !== 'connected') {
@@ -322,7 +334,7 @@ export class StationClient {
       if (pending && typeof msg.id === 'number') {
         this.pending.delete(msg.id);
         this.deps.clearTimer(pending.timer);
-        if (msg.type === 'ack') pending.resolve({ settings: msg.settings, recording: msg.recording, schedule: msg.schedule });
+        if (msg.type === 'ack') pending.resolve({ settings: msg.settings, recording: msg.recording, schedule: msg.schedule, decode: msg.decode });
         else pending.reject(new StationRequestError(msg.message, msg.code, msg.field));
         return;
       }

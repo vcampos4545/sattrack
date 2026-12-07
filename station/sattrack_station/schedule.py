@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from .decode import default_pipeline, is_pipeline_id
 from .passes import Observer, Pass
 from .recording import FORMATS, utc_iso
 from .settings import FREQ_RANGE_HZ, GAIN_MODES, SettingsError, is_valid_rate
@@ -22,6 +23,8 @@ MAX_TRIM_PART = 0.1
 #: What happens to a manual recording that is running at AOS.
 WHEN_RECORDING = ("wait", "take_over")
 PASS_ACTIONS = ("auto", "skip", "take_over")
+#: Schedule-wide settings a client may change.
+SCHEDULE_SETTINGS = ("enabled", "observer", "lead_s", "trail_s", "when_recording", "decode_after_pass", "delete_raw_after_decode")
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,8 @@ class SatelliteConfig:
     bias_tee: bool = False
     #: Passes that peak lower are not recorded.
     min_elevation_deg: float = 10.0
+    #: SatDump pipeline its recordings are decoded with on the Pi; None: not decoded.
+    decode_pipeline: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,10 @@ class ScheduleConfig:
     lead_s: float = 10.0
     trail_s: float = 10.0
     when_recording: str = "wait"
+    #: Decode each recorded pass with SatDump on the Pi (satellites with a pipeline).
+    decode_after_pass: bool = True
+    #: After a successful decode, delete the raw IQ file (the sidecar and images stay).
+    delete_raw_after_decode: bool = True
     satellites: tuple[SatelliteConfig, ...] = ()
     overrides: tuple[Override, ...] = ()
 
@@ -118,6 +127,14 @@ def _choice(field_: str, v: Any, options: Any) -> Any:
     return v
 
 
+def _pipeline(field_: str, v: Any) -> str | None:
+    if v is None or v == "":
+        return None
+    if not is_pipeline_id(v):
+        raise SettingsError(field_, "must be a SatDump pipeline id such as meteor_m2-x_lrpt, or null")
+    return v
+
+
 def _rate(field_: str, v: Any) -> int:
     hz = _int(field_, v, 1, 10_000_000)
     if not is_valid_rate(hz):
@@ -137,6 +154,7 @@ _SATELLITE_FIELDS: dict[str, Callable[[str, Any], Any]] = {
     "gain_db": lambda f, v: _num(f, v, 0, 60),
     "bias_tee": _bool,
     "min_elevation_deg": lambda f, v: _num(f, v, 0, 90),
+    "decode_pipeline": _pipeline,
 }
 
 
@@ -182,6 +200,8 @@ def apply_schedule_patch(config: ScheduleConfig, patch: Any) -> ScheduleConfig:
                 "lead_s": lambda f, v: _num(f, v, *MARGIN_RANGE_S),
                 "trail_s": lambda f, v: _num(f, v, *MARGIN_RANGE_S),
                 "when_recording": lambda f, v: _choice(f, v, WHEN_RECORDING),
+                "decode_after_pass": _bool,
+                "delete_raw_after_decode": _bool,
             },
             "params",
         ),
@@ -201,6 +221,8 @@ def upsert_satellite(config: ScheduleConfig, raw: Any) -> ScheduleConfig:
         raise SettingsError("satellites", f"at most {MAX_SATELLITES} satellites")
     if not values.get("name"):
         values["name"] = f"NORAD {values['norad_id']}"
+    if "decode_pipeline" not in values:
+        values["decode_pipeline"] = default_pipeline(values["name"])
     return replace(config, satellites=config.satellites + (SatelliteConfig(**values),))
 
 
@@ -219,7 +241,7 @@ def config_from_json(raw: Any) -> ScheduleConfig:
     if not isinstance(raw, dict):
         raise ValueError("not an object")
     config = apply_schedule_patch(
-        ScheduleConfig(), {k: raw[k] for k in ("enabled", "observer", "lead_s", "trail_s", "when_recording") if k in raw}
+        ScheduleConfig(), {k: raw[k] for k in SCHEDULE_SETTINGS if k in raw}
     )
     for sat in raw.get("satellites") or []:
         config = upsert_satellite(config, sat)

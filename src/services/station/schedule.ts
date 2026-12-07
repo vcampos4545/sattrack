@@ -35,6 +35,8 @@ export interface SatelliteSettings {
   biasTee: boolean;
   /** Passes that peak lower are not recorded. */
   minElevationDeg: number;
+  /** SatDump pipeline its passes are decoded with on the station; null: not decoded. */
+  decodePipeline: string | null;
 }
 
 export interface ScheduledSatellite extends SatelliteSettings {
@@ -83,12 +85,18 @@ export interface ScheduleState {
   leadS: number;
   trailS: number;
   whenRecording: WhenRecording;
+  /** Decode each recorded pass on the station (satellites with a pipeline). */
+  decodeAfterPass: boolean;
+  /** Delete the raw IQ file after a successful decode. */
+  deleteRawAfterDecode: boolean;
   satellites: ScheduledSatellite[];
   passes: ScheduledPass[];
   recent: RecentPass[];
 }
 
-export type SchedulePatch = Partial<Pick<ScheduleState, 'enabled' | 'observer' | 'leadS' | 'trailS' | 'whenRecording'>>;
+export type SchedulePatch = Partial<
+  Pick<ScheduleState, 'enabled' | 'observer' | 'leadS' | 'trailS' | 'whenRecording' | 'decodeAfterPass' | 'deleteRawAfterDecode'>
+>;
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -136,6 +144,7 @@ function parseSatellite(v: unknown): ScheduledSatellite | null {
     gainDb: num(v.gain_db) ?? 0,
     biasTee: v.bias_tee === true,
     minElevationDeg: num(v.min_elevation_deg) ?? 0,
+    decodePipeline: str(v.decode_pipeline),
     elements: isObj(v.elements)
       ? { epochMs: time(v.elements.epoch), fetchedAtMs: time(v.elements.fetched_at), error: str(v.elements.error) }
       : null,
@@ -198,6 +207,9 @@ export function parseSchedule(v: unknown): ScheduleState | null {
     leadS: num(v.lead_s) ?? 0,
     trailS: num(v.trail_s) ?? 0,
     whenRecording: oneOf(v.when_recording, ['wait', 'take_over'], 'wait'),
+    // Absent on a station that does not decode.
+    decodeAfterPass: v.decode_after_pass === true,
+    deleteRawAfterDecode: v.delete_raw_after_decode === true,
     satellites: list(v.satellites, parseSatellite),
     passes: list(v.passes, parsePass),
     recent: list(v.recent, parseRecent),
@@ -218,6 +230,7 @@ const SATELLITE_WIRE: Record<keyof SatelliteSettings, string> = {
   gainDb: 'gain_db',
   biasTee: 'bias_tee',
   minElevationDeg: 'min_elevation_deg',
+  decodePipeline: 'decode_pipeline',
 };
 
 export function satelliteToWire(noradId: number, patch: Partial<SatelliteSettings>): Record<string, unknown> {
@@ -234,6 +247,8 @@ export function schedulePatchToWire(patch: SchedulePatch): Record<string, unknow
   if (patch.leadS !== undefined) out.lead_s = patch.leadS;
   if (patch.trailS !== undefined) out.trail_s = patch.trailS;
   if (patch.whenRecording !== undefined) out.when_recording = patch.whenRecording;
+  if (patch.decodeAfterPass !== undefined) out.decode_after_pass = patch.decodeAfterPass;
+  if (patch.deleteRawAfterDecode !== undefined) out.delete_raw_after_decode = patch.deleteRawAfterDecode;
   if (patch.observer !== undefined) {
     const o = patch.observer;
     out.observer = o && { latitude_deg: o.latitudeDeg, longitude_deg: o.longitudeDeg, altitude_m: o.altitudeM, label: o.label };
@@ -258,7 +273,10 @@ export function sameLocation(a: ScheduleLocation | null, o: ObserverLocation): b
 // ---------------------------------------------------------------------------
 // Presets
 
-export type RadioSettings = Pick<SatelliteSettings, 'centerFreqHz' | 'sampleRateHz' | 'format' | 'gainMode' | 'gainDb' | 'biasTee' | 'minElevationDeg'>;
+export type RadioSettings = Pick<
+  SatelliteSettings,
+  'centerFreqHz' | 'sampleRateHz' | 'format' | 'gainMode' | 'gainDb' | 'biasTee' | 'minElevationDeg' | 'decodePipeline'
+>;
 
 export interface SchedulePreset {
   id: string;
@@ -274,6 +292,7 @@ const LRPT: RadioSettings = {
   gainDb: 33.8,
   biasTee: false,
   minElevationDeg: 15,
+  decodePipeline: 'meteor_m2-x_lrpt',
 };
 
 export const SCHEDULE_PRESETS: SchedulePreset[] = [

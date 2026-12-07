@@ -244,6 +244,22 @@ describe('StationClient schedule commands', () => {
     h.last().receive({ type: 'ack', id: 1, schedule: WIRE_SCHEDULE });
     await expect(set).resolves.toMatchObject({ schedule: { enabled: true, satellites: [{ noradId: 57166 }] } });
   });
+
+  it('asks the station to decode a recording or cancel it, and resolves with the decoder state', async () => {
+    const h = harness();
+    h.client.connect(ADDRESS);
+    h.last().receive(WIRE_HELLO);
+    const queued = h.client.decodeRecording('a.cu8');
+    void h.client.decodeRecording('b.cs16', 'noaa_apt').catch(() => {});
+    void h.client.cancelDecode('a.cu8').catch(() => {});
+    expect(h.last().sent).toEqual([
+      { type: 'decode_recording', name: 'a.cu8', id: 1 },
+      { type: 'decode_recording', name: 'b.cs16', pipeline: 'noaa_apt', id: 2 },
+      { type: 'decode_cancel', name: 'a.cu8', id: 3 },
+    ]);
+    h.last().receive({ type: 'ack', id: 1, decode: { available: true, satdump: '/usr/bin/satdump', error: null, running: null, queue: [{ id: 'a', name: 'a.cu8', pipeline: 'meteor_m2-x_lrpt' }], pipelines: [] } });
+    await expect(queued).resolves.toMatchObject({ decode: { available: true, queue: [{ name: 'a.cu8', pipeline: 'meteor_m2-x_lrpt' }] } });
+  });
 });
 
 describe('StationClient spectrum', () => {

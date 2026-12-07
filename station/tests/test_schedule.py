@@ -117,6 +117,8 @@ def test_satellite_settings_are_validated_and_merged():
         ({"norad_id": 5, "priority": 1.5}, "priority"),
         ({"norad_id": 5, "min_elevation_deg": 91}, "min_elevation_deg"),
         ({"norad_id": 5, "frequency": 1}, "frequency"),
+        ({"norad_id": 5, "decode_pipeline": "rm -rf /"}, "decode_pipeline"),
+        ({"norad_id": 5, "decode_pipeline": 3}, "decode_pipeline"),
     ]:
         with pytest.raises(SettingsError) as err:
             upsert_satellite(c, bad)
@@ -126,8 +128,31 @@ def test_satellite_settings_are_validated_and_merged():
         remove_satellite(c, 1)
 
 
+def test_decode_pipeline_defaults_by_name_and_can_be_cleared():
+    c = upsert_satellite(ScheduleConfig(), {"norad_id": 57166, "name": "METEOR-M2 3"})
+    c = upsert_satellite(c, {"norad_id": 25544, "name": "ISS (ZARYA)"})
+    assert [s.decode_pipeline for s in c.satellites] == ["meteor_m2-x_lrpt", None]
+    c = upsert_satellite(c, {"norad_id": 57166, "decode_pipeline": None})
+    assert c.satellites[0].decode_pipeline is None
+    c = upsert_satellite(c, {"norad_id": 25544, "decode_pipeline": "noaa_apt"})
+    assert c.satellites[1].decode_pipeline == "noaa_apt"
+    assert config_from_json(config_to_json(c)) == c
+    # A schedule saved before decoding existed gets the defaults.
+    old = config_to_json(c)
+    for sat in old["satellites"]:
+        del sat["decode_pipeline"]
+    del old["decode_after_pass"], old["delete_raw_after_decode"]
+    loaded = config_from_json(old)
+    assert [s.decode_pipeline for s in loaded.satellites] == ["meteor_m2-x_lrpt", None]
+    assert loaded.decode_after_pass is True and loaded.delete_raw_after_decode is True
+
+
 def test_schedule_settings_and_json_round_trip():
-    c = apply_schedule_patch(config({}), {"observer": {"latitude_deg": 40, "longitude_deg": -105}, "lead_s": 5, "when_recording": "take_over"})
+    c = apply_schedule_patch(
+        config({}),
+        {"observer": {"latitude_deg": 40, "longitude_deg": -105}, "lead_s": 5, "when_recording": "take_over", "delete_raw_after_decode": False},
+    )
+    assert c.delete_raw_after_decode is False
     c = c.with_override(Override(1, 10.0, 20.0, "skip"))
     assert config_from_json(config_to_json(c)) == c
     assert apply_schedule_patch(c, {"observer": None}).observer is None
@@ -139,6 +164,8 @@ def test_schedule_settings_and_json_round_trip():
         ({"trail_s": float("nan")}, "trail_s"),
         ({"enabled": 1}, "enabled"),
         ({"when_recording": "maybe"}, "when_recording"),
+        ({"delete_raw_after_decode": "yes"}, "delete_raw_after_decode"),
+        ({"decode_after_pass": None}, "decode_after_pass"),
         ({"overrides": []}, "overrides"),
     ]:
         with pytest.raises(SettingsError) as err:
