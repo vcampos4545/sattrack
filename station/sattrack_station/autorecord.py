@@ -14,6 +14,9 @@ recording"):
 - Manual recording: the pass waits and records whatever is left when the
   manual recording ends, unless ``when_recording`` (or the pass itself) says
   ``take_over``.
+
+When a pass's recording ends, each of its files is queued for decoding on the
+Pi (``decode.py``) if the satellite has a SatDump pipeline and decoding is on.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from .decode import Decoder, default_pipeline
 from .elements import ElementsStore
 from .passes import Pass, find_passes
 from .schedule import (
@@ -81,11 +85,13 @@ class AutoRecorder:
         elements: ElementsStore,
         path: Path,
         *,
+        decoder: Decoder | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.station = station
         self.elements = elements
         self.path = Path(path)
+        self.decoder = decoder
         self._clock = clock
         self._lock = threading.RLock()
         self._closing = threading.Event()
@@ -112,6 +118,9 @@ class AutoRecorder:
             self._replan(self._clock())
             self._publish(emit=False)
         station.on_recording_stopped = self._recording_stopped
+        if decoder is not None:
+            decoder.delete_raw = lambda: self._config.delete_raw_after_decode
+            decoder.pipeline_for = self.pipeline_for
 
     # --- persistence -------------------------------------------------------
 
@@ -188,6 +197,11 @@ class AutoRecorder:
                 raise SettingsError("aos", "no such pass; the schedule may have been updated")
             p = item.pass_
             return self._change(self._config.with_override(Override(norad_id, p.aos, p.los, action)))
+
+    def pipeline_for(self, pass_info: dict[str, Any]) -> str | None:
+        """SatDump pipeline for a recorded pass: its satellite's, else the default for its name."""
+        sat = self._config.satellite(pass_info.get("norad_id")) if isinstance(pass_info.get("norad_id"), int) else None
+        return (sat.decode_pipeline if sat else None) or default_pipeline(pass_info.get("satellite_name"))
 
     # --- planning ----------------------------------------------------------
 
@@ -432,8 +446,24 @@ class AutoRecorder:
         self._restore_settings(cur)
         if cur.recordings:
             self._remember(cur.planned, "recorded", None if reason == END_OF_PASS else reason, cur.recordings)
+            self._queue_decode(cur.planned, cur.recordings)
         elif log_it:
             self._remember(cur.planned, "missed", reason, [])
+
+    def _queue_decode(self, planned: PlannedPass, names: list[str]) -> None:
+        """Decode the pass's files on the Pi. They are all closed by now."""
+        d = self.decoder
+        sat = self._config.satellite(planned.satellite.norad_id) or planned.satellite
+        if d is None or not self._config.decode_after_pass or not sat.decode_pipeline:
+            return
+        if not d.check():
+            log.warning("not decoding %s: %s", ", ".join(names), d.missing_message())
+            return
+        for name in names:
+            try:
+                d.enqueue(name, sat.decode_pipeline, automatic=True)
+            except (ValueError, RuntimeError, OSError) as exc:
+                log.warning("not decoding %s: %s", name, exc)
 
     def _remember(self, p: PlannedPass, outcome: str, reason: str | None, recordings: list[str]) -> None:
         aos, norad_id = iso(p.pass_.aos), p.satellite.norad_id

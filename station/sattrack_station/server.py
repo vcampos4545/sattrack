@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from . import PROTOCOL_VERSION, __version__
 from .autorecord import AutoRecorder
+from .decode import Decoder
 from .recording import FORMATS, META_SUFFIX, is_safe_name, list_recordings
 from .settings import SettingsError, capabilities
 from .station import Station
@@ -45,6 +46,11 @@ SCHEDULE_MESSAGES: dict[str, dict[str, type]] = {
     "schedule_satellite": {"satellite": dict},
     "schedule_remove": {"norad_id": int},
     "schedule_pass": {"norad_id": int, "aos": str, "action": str},
+}
+#: Decode commands and their required fields.
+DECODE_MESSAGES: dict[str, dict[str, type]] = {
+    "decode_recording": {"name": str},
+    "decode_cancel": {"name": str},
 }
 
 DEFAULT_ORIGINS = (
@@ -102,10 +108,12 @@ def parse_client_message(text: str) -> dict[str, Any]:
         given = [k for k in ("spectrum", "audio") if k in msg]
         if not given or not all(isinstance(msg[k], bool) for k in given):
             raise ProtocolError("bad_message", "'subscribe' needs a boolean 'spectrum' or 'audio'")
-    elif kind in SCHEDULE_MESSAGES:
-        for key, types in SCHEDULE_MESSAGES[kind].items():
+    elif kind in SCHEDULE_MESSAGES or kind in DECODE_MESSAGES:
+        for key, types in {**SCHEDULE_MESSAGES, **DECODE_MESSAGES}[kind].items():
             if not isinstance(msg.get(key), types) or isinstance(msg.get(key), bool):
                 raise ProtocolError("bad_message", f"{kind!r} needs a valid {key!r}")
+        if kind == "decode_recording" and msg.get("pipeline") is not None and not isinstance(msg["pipeline"], str):
+            raise ProtocolError("bad_message", "'pipeline' must be a string")
     elif kind not in ("record_stop", "ping"):
         raise ProtocolError("unknown_type", f"unknown message type {kind!r}")
     return msg
@@ -159,15 +167,18 @@ class Client:
 class Hub:
     """Connected clients and the bridge from station threads to the event loop."""
 
-    def __init__(self, station: Station, auto: AutoRecorder | None = None) -> None:
+    def __init__(self, station: Station, auto: AutoRecorder | None = None, decoder: Decoder | None = None) -> None:
         self.station = station
         self.auto = auto
+        self.decoder = decoder
         self.clients: set[Client] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
         self.station.on_event = lambda e: loop.call_soon_threadsafe(self.broadcast, e)
+        if self.decoder is not None:
+            self.decoder.on_event = self.station.on_event
         self.station.on_frame = lambda f: loop.call_soon_threadsafe(self.broadcast_frame, f)
         self.station.on_audio = lambda f: loop.call_soon_threadsafe(self.broadcast_audio, f)
         self.station.wants_spectrum = lambda: any(c.spectrum for c in list(self.clients))
@@ -201,6 +212,7 @@ class Hub:
             "device": st.device_json(),
             "status": self.status_message(),
             "schedule": self.auto.state() if self.auto else None,
+            "decode": self.decoder.state() if self.decoder else None,
         }
 
 
@@ -209,10 +221,11 @@ def create_app(
     config: ServerConfig | None = None,
     *,
     auto: AutoRecorder | None = None,
+    decoder: Decoder | None = None,
     start_station: bool = True,
 ) -> FastAPI:
     config = config or ServerConfig()
-    hub = Hub(station, auto)
+    hub = Hub(station, auto, decoder)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -221,6 +234,8 @@ def create_app(
             station.start()
             if auto is not None:
                 auto.start()
+            if decoder is not None:
+                decoder.start()
 
         async def status_loop() -> None:
             while True:
@@ -235,7 +250,10 @@ def create_app(
             task.cancel()
             if auto is not None:
                 await asyncio.to_thread(auto.close)
+            # A recording is closed first; a cut-off decode runs again after the restart.
             await asyncio.to_thread(station.close)
+            if decoder is not None:
+                await asyncio.to_thread(decoder.close)
 
     app = FastAPI(title="sattrack station", version=__version__, lifespan=lifespan)
     app.state.hub = hub
@@ -278,7 +296,14 @@ def create_app(
     @app.get("/api/recordings")
     async def recordings(request: Request) -> JSONResponse:
         require_token(request)
-        items = await asyncio.to_thread(list_recordings, recordings_dir(), active_name())
+        def listing() -> list[dict[str, Any]]:
+            items = list_recordings(recordings_dir(), active_name())
+            decodes = decoder.summaries() if decoder else {}
+            for rec in items:
+                rec["decode"] = decodes.get(rec["name"])
+            return items
+
+        items = await asyncio.to_thread(listing)
         return JSONResponse({"recordings": items, "disk": station.recorder.disk()})
 
     @app.get("/api/recordings/{name}")
@@ -306,6 +331,8 @@ def create_app(
         rec = find(name)
         if rec["active"]:
             raise HTTPException(409, "stop the recording before deleting it")
+        if decoder is not None and decoder.busy_with(rec["name"]):
+            raise HTTPException(409, "cancel its decode before deleting it")
         removed = []
         for fname in (rec["name"], rec["meta_name"]):
             if fname:
@@ -314,6 +341,45 @@ def create_app(
                     p.unlink()
                     removed.append(fname)
         hub.broadcast({"type": "recordings_changed"})
+        return {"deleted": removed}
+
+    def need_decoder() -> Decoder:
+        if decoder is None:
+            raise HTTPException(404, "this station does not decode")
+        return decoder
+
+    @app.get("/api/decodes")
+    async def decodes(request: Request) -> JSONResponse:
+        require_token(request)
+        d = need_decoder()
+        items = await asyncio.to_thread(d.results)
+        return JSONResponse({"decodes": items, "decode": d.state()})
+
+    @app.get("/api/decodes/{decode}/files/{path:path}")
+    async def decode_file(decode: str, path: str, request: Request) -> FileResponse:
+        require_token(request)
+        found = need_decoder().file_path(decode, path)
+        if found is None:
+            raise HTTPException(404, "no such file")
+        media = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".json": "application/json"}.get(
+            found.suffix.lower(), "text/plain"
+        )
+        if request.query_params.get("download"):
+            return FileResponse(found, filename=f"{decode}_{found.name}", media_type=media)
+        return FileResponse(found, media_type=media)
+
+    @app.delete("/api/decodes/{decode}")
+    async def delete_decode(decode: str, request: Request) -> dict[str, Any]:
+        require_token(request)
+        d = need_decoder()
+        try:
+            removed = await asyncio.to_thread(d.delete, decode)
+        except ValueError:
+            raise HTTPException(400, "bad decode name") from None
+        except FileNotFoundError:
+            raise HTTPException(404, "no such decode") from None
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from None
         return {"deleted": removed}
 
     @app.websocket("/ws")
@@ -388,6 +454,14 @@ def create_app(
                 else:
                     state = await asyncio.to_thread(auto.set_pass_action, msg["norad_id"], msg["aos"], msg["action"])
                 client.send_json({"type": "ack", "id": mid, "schedule": state})
+            elif kind in DECODE_MESSAGES:
+                if decoder is None:
+                    raise ProtocolError("unknown_type", "this station does not decode")
+                if kind == "decode_recording":
+                    state = await asyncio.to_thread(decoder.enqueue, msg["name"], msg.get("pipeline") or None)
+                else:
+                    state = await asyncio.to_thread(decoder.cancel, msg["name"])
+                client.send_json({"type": "ack", "id": mid, "decode": state})
             elif kind == "ping":
                 client.send_json({"type": "pong", "id": mid})
         except ProtocolError as exc:

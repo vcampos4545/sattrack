@@ -28,7 +28,8 @@ What it does:
   view follows the simulation clock.
 - **Station view** for an RTL-SDR on a Raspberry Pi: live spectrum and
   waterfall, tuning, gain, sample rate, FM audio, raw IQ recording to the Pi's disk
-  with SigMF metadata, and unattended recording of scheduled passes (see [Station view](#station-view-rtl-sdr-on-a-raspberry-pi)).
+  with SigMF metadata, unattended recording of scheduled passes, and decoding
+  them into images on the Pi with SatDump (see [Station view](#station-view-rtl-sdr-on-a-raspberry-pi)).
 - **Settings, persistence, offline operation and error handling** (see
   [Settings and persistence](#settings-and-persistence) and
   [Data refresh, offline use and errors](#data-refresh-offline-use-and-errors)).
@@ -100,6 +101,7 @@ src/
     pass-scheduler.ts  When to recompute passes; drives the worker
     station/protocol.ts       Station messages, spectrum and audio frame decoding, addresses (pure)
     station/schedule.ts       Automatic recording schedule: types, parsing, presets (pure)
+    station/decode.ts         Decoding on the station: queue, results, image URLs (pure)
     station/station-client.ts Station WebSocket: reconnect, watchdog, request/ack, spectrum and audio subscription
     station/audio/            Audio playback: jitter buffer (pure), AudioWorklet, player
   data/places.json     Bundled place list (built by scripts/build-places.mjs)
@@ -500,12 +502,15 @@ azimuths, duration, `track: PassTrackSample[]`) and its `id`
 recording format, what a click sets, volume and mute). Live, mirrored from the station: `phase` / `phaseInfo`,
 `capabilities`, `settings`, `device`, `status` (including the active
 recording and disk space), `schedule`, `clockOffsetMs` (station clock minus
-this computer's), `recordings`, `lastStopped`, `commandError`.
+this computer's), `recordings`, `decode` (SatDump on the Pi and its queue),
+`decodes` (decoded passes), `lastStopped`, `commandError`.
 Actions: `connect(patch?)`, `disconnect()`, `retryNow()`,
 `updateSettings(patch)`, `startRecording()`, `stopRecording()`,
 `refreshRecordings()`, `deleteRecording(name)`, `setDisplay(patch)`, and for
 the schedule `setSchedule(patch)`, `putScheduledSatellite(id, patch)`,
-`removeScheduledSatellite(id)`, `setPassAction(id, aos, action)`.
+`removeScheduledSatellite(id)`, `setPassAction(id, aos, action)`, and for
+decoding `refreshDecodes()`, `decodeRecording(name, pipeline?)`,
+`cancelDecode(name)`, `deleteDecode(id)`.
 Spectrum frames bypass the store: `subscribeSpectrum(listener)` delivers them
 and, while any listener exists, asks the station to stream them.
 `applyServerMessage` is the pure reducer for station messages. Audio frames work
@@ -834,10 +839,20 @@ The rest of SatTrack works the same with no station.
   the receiver and puts your settings back; it waits for a manual recording
   unless told to take over. Skip, stop or take over any single pass. Rules in
   [station/README.md](station/README.md#automatic-recording).
+- **Decoded passes.** With SatDump installed on the Pi, each recorded pass is
+  decoded there with its satellite's pipeline (Meteor-M2-x: LRPT 72k), one at a
+  time at low priority, and the raw IQ is deleted once SatDump exited cleanly
+  and made at least one image (a setting). The panel shows the queue with
+  Cancel, then each decode with thumbnails: click one for full size, with
+  download and arrow keys for the others. A failed decode keeps its raw file
+  and shows the end of SatDump's output. Without SatDump it says so and keeps
+  every raw file. Details:
+  [station/README.md](station/README.md#decoding-on-the-pi).
 - **Recordings list.** What is on the Pi, newest first: start time, source
   (manual or the satellite of an automatic recording), frequency,
   rate, format, gain, duration, size and notes (retuned, dropped samples,
-  stopped early). Download the data or the `.sigmf-meta` file; delete asks for
+  stopped early, decoded or failed). Download the data or the `.sigmf-meta`
+  file, decode any recording on the Pi with a chosen pipeline; delete asks for
   a second click.
 
 ![Automatic recording panel: METEOR-M2 4 being recorded with a countdown to LOS, per-satellite settings, and upcoming passes with skipped ones and why](docs/screenshots/station-schedule.jpg)

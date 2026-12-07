@@ -5,6 +5,7 @@ import { ErrorBoundary } from '../layout/ErrorBoundary';
 import { Panel } from '../layout/Panel';
 import { AudioSection } from './AudioSection';
 import { ConnectionBar } from './ConnectionBar';
+import { DecodesPanel } from './DecodesPanel';
 import { CommitInput, controlClass } from './controls';
 import { RecordingsList } from './RecordingsList';
 import { SchedulePanel } from './SchedulePanel';
@@ -162,6 +163,7 @@ export function StationView() {
             </Panel>
           </div>
           <SchedulePanel />
+          <DecodesPanel />
           <RecordingsList />
         </>
       )}

@@ -16,6 +16,9 @@ network while streaming.
 - Automatic recording: the Pi predicts passes itself and records scheduled
   satellites with no browser open (see
   [Automatic recording](#automatic-recording)).
+- Decoding on the Pi: after a pass, SatDump turns the recording into images on
+  the Pi and the raw IQ is deleted once that worked, so there is nothing large
+  to download (see [Decoding on the Pi](#decoding-on-the-pi)).
 - A separate reader thread, spectrum thread, audio thread and writer thread, so
   FFT work, demodulation, a slow SD card or a slow browser never make the
   reader miss samples.
@@ -93,7 +96,43 @@ Pi OS points pip at [piwheels](https://www.piwheels.org/), so numpy and sgp4
 install as prebuilt wheels. After updating the repo, run `pip install .` again:
 a new version may need another package.
 
-### 4. Run it
+### 4. SatDump (optional, for decoding on the Pi)
+
+Without SatDump the station records as before and keeps every raw file; the
+Station view says SatDump is not installed. The station uses SatDump 1.x's
+command line (`satdump <pipeline> baseband <file> <dir> ...`, release 1.2.2 or
+another 1.2.x). SatDump 2.0, still in alpha, changed it; do not use it here.
+
+**64-bit Pi OS** (`uname -m` prints `aarch64`): SatDump publishes an arm64
+package with each release. Download `satdump_1.2.2_arm64.deb` from
+[the 1.2.2 release](https://github.com/SatDump/SatDump/releases/tag/1.2.2)
+and install it with apt, which pulls in its libraries:
+
+```sh
+wget https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_arm64.deb
+sudo apt install ./satdump_1.2.2_arm64.deb
+```
+
+If apt cannot satisfy its dependencies on your Pi OS version, or on 32-bit Pi
+OS, build it without the GUI instead:
+
+```sh
+sudo apt install -y git build-essential cmake g++ pkgconf libfftw3-dev libpng-dev libtiff-dev \
+  libjemalloc-dev libcurl4-openssl-dev libnng-dev
+sudo apt install -y libvolk-dev || sudo apt install -y libvolk2-dev
+git clone -b 1.2.2 --depth 1 https://github.com/SatDump/SatDump.git ~/SatDump
+cd ~/SatDump && mkdir build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_GUI=OFF ..
+make -j$(nproc)          # make -j1 on a Pi 3 or older: parallel builds run out of memory
+sudo make install
+```
+
+Check that the station's user finds it: `command -v satdump` should print
+`/usr/bin/satdump`. The station looks for it again every 30 seconds, so a
+running station picks it up without a restart. Installed elsewhere, pass
+`--satdump /path/to/satdump` (or set `SATTRACK_STATION_SATDUMP`).
+
+### 5. Run it
 
 ```sh
 .venv/bin/sattrack-station                 # real dongle, port 8765
@@ -115,6 +154,8 @@ Useful options (`--help` lists all):
 | `--allow-origin` | `http://localhost:5173` and `:4173` (also `127.0.0.1`) | Web app origin allowed to connect. Repeat for more, `*` for any. |
 | `--min-free-mb` | `512` | Recording stops below this much free space and will not start under it. |
 | `--buffer-mb` | `256` | Memory for samples waiting to be written. |
+| `--satdump` | `$SATTRACK_STATION_SATDUMP`, else `satdump` | SatDump command or path, for decoding on the Pi. |
+| `--decode-timeout-min` | `60` | A SatDump run that takes longer is stopped and counts as failed. |
 | `--freq`, `--rate`, `--gain` | `137.9`, `1024000`, `33.8` | Settings at startup (MHz, S/s, dB or `auto`). |
 | `--device-index` | `0` | Which dongle, if several are plugged in. |
 | `--simulate` | off | Simulated SDR. |
@@ -127,7 +168,7 @@ open the station's plain `ws://` connection (browsers block mixed content), so
 run sattrack from `http://` (the dev server or `npm run preview`) when you use
 the Station view.
 
-### 5. Start on boot (systemd)
+### 6. Start on boot (systemd)
 
 Run the installer from the `station` directory as the user who owns the
 checkout (it asks for sudo). It writes
@@ -220,8 +261,42 @@ age is shown; after a week offline expect AOS to be some seconds off.
 
 The Pi's clock decides when passes start. Keep NTP on (the Pi OS default). The
 panel warns if the Pi's clock differs from your computer's. Disk: a 15 minute
-pass at 1.024 Msps in cu8 is about 1.8 GB, and nothing is deleted
-automatically.
+pass at 1.024 Msps in cu8 is about 1.8 GB. Once SatDump has decoded a pass the
+raw file is deleted (see below); without SatDump, or with that setting off,
+nothing is deleted automatically.
+
+## Decoding on the Pi
+
+With [SatDump installed](#4-satdump-optional-for-decoding-on-the-pi), the
+station decodes each recorded pass itself and shows the images in the Station
+view's **Decoded passes** panel: thumbnails, click one for full size, download
+it from there.
+
+- **Which pipeline.** Each scheduled satellite has a **Decode** setting:
+  the SatDump pipeline, or "Do not decode". Meteor-M2-x start with "METEOR M2-x
+  LRPT 72k" (`meteor_m2-x_lrpt`); others start with none. Use the 80k pipeline
+  if your Meteor transmits at 80 kbit/s.
+- **When.** Right after the pass's recording closes, one pass at a time, at
+  the lowest CPU and disk priority, and never while something is being
+  recorded: a decode waits for a recording to end, so it cannot cost a pass
+  samples. A decode can take several minutes. Jobs survive restarts; one cut
+  off by a restart starts over.
+- **Success** means SatDump exited without error AND made at least one image.
+  Only then is the raw IQ file deleted. The `.sigmf-meta` sidecar stays (it
+  records the decode too), so the recording stays in the list with "decoded, N
+  images, raw file deleted". If SatDump fails, or finds no signal and makes no
+  image, the raw file is kept and the panel shows the end of SatDump's output;
+  the full log is one click away.
+- **Settings** (in the Automatic recording panel): "Decode passes on the Pi
+  with SatDump" (on by default) and "Delete the raw IQ file after a successful
+  decode" (on by default). Turn the second off to keep raw files as well.
+- **By hand.** Any recording still on the Pi can be decoded from the
+  recordings list: pick a pipeline under **Decode…**. Queued and running jobs
+  can be cancelled from the Decoded passes panel; the raw file stays.
+- **Where.** Products go to `~/sattrack-recordings/decoded/<recording name>/`,
+  with `satdump.log` and `decode.json`. They stay until you delete them in the
+  panel, which leaves the recording alone. Each pass's images take far less
+  room than its raw IQ, but they do add up.
 
 ## Recording notes
 
@@ -241,15 +316,19 @@ automatically.
   bias-tee, start and end time (UTC), sample count, dropped samples and why
   the recording stopped. Retunes during a recording become extra capture
   segments. See [PROTOCOL.md](PROTOCOL.md#recordings-on-disk).
-- To decode a Meteor-M LRPT pass in SatDump: Offline processing, pipeline
-  "METEOR M2-x LRPT 72k", baseband format `cu8` (or `wav16`), sample rate
-  1.024e6, and the downloaded file.
+- To decode a downloaded Meteor-M LRPT pass in SatDump yourself: Offline
+  processing, pipeline "METEOR M2-x LRPT 72k", baseband format `cu8` (or
+  `wav16`), sample rate 1.024e6, and the file. The station can do this for you
+  on the Pi (see [Decoding on the Pi](#decoding-on-the-pi)).
 
 ## Development
 
 Under `--simulate` the schedule works as on a real Pi: real time, real passes,
 simulated samples. Use another `--state-dir` to keep tests apart from a real
-schedule.
+schedule. The tests replace SatDump with `tests/fake_satdump.py`, which makes
+two small images for the pipeline `fake_ok` (and `meteor_m2-x_lrpt`); to try
+decoding in the app without SatDump, point `--satdump` at a two-line shell
+script that runs it.
 
 The station also runs on macOS and Linux desktops (`brew install librtlsdr`
 for a real dongle on macOS).
@@ -258,7 +337,7 @@ for a real dongle on macOS).
 cd station
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
-.venv/bin/python -m pytest              # spectrum, demodulator, settings, recording formats, protocol, librtlsdr binding, passes, schedule, elements
+.venv/bin/python -m pytest              # spectrum, demodulator, settings, recording formats, protocol, librtlsdr binding, passes, schedule, elements, decoding
 .venv/bin/sattrack-station --simulate   # then connect from `npm run dev`
 ```
 
@@ -276,6 +355,7 @@ sattrack_station/
   elements.py   CelesTrak downloads and their cache
   schedule.py   schedule settings, validation, conflict resolution (pure)
   autorecord.py runs the schedule: starts and stops pass recordings
+  decode.py     SatDump jobs on the Pi: queue, success check, raw file deletion
   storage.py    atomic JSON state files
   recording.py  formats, writer thread, SigMF sidecar, listing
   sources.py    real RTL-SDR source and the simulator

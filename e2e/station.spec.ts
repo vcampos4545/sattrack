@@ -3,9 +3,10 @@
  * Starts `station/.venv/bin/python -m sattrack_station --simulate` on a free
  * port with a temporary recordings directory, so it needs the station's
  * virtualenv (see station/README.md, Development). Skipped without it.
+ * SatDump is replaced by the station tests' fake, which makes two small images.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -71,6 +72,20 @@ let station: ChildProcess | null = null;
 let stationPort = 0;
 let recordingsDir = '';
 
+function startStation(origin: string): ChildProcess {
+  const satdump = join(recordingsDir, 'bin', 'satdump');
+  if (!existsSync(satdump)) {
+    mkdirSync(join(recordingsDir, 'bin'));
+    writeFileSync(satdump, `#!/bin/sh\nexec "${PYTHON}" "${join(STATION_DIR, 'tests', 'fake_satdump.py')}" "$@"\n`);
+    chmodSync(satdump, 0o755);
+  }
+  return spawn(
+    PYTHON,
+    ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--state-dir', join(recordingsDir, 'state'), '--min-free-mb', '1', '--allow-origin', origin],
+    { cwd: STATION_DIR, stdio: 'ignore', env: { ...process.env, SATTRACK_STATION_SATDUMP: satdump } },
+  );
+}
+
 test.describe('station view', () => {
   test.skip(!existsSync(PYTHON), 'station virtualenv not installed (station/README.md)');
 
@@ -84,11 +99,7 @@ test.describe('station view', () => {
       join(recordingsDir, 'state', 'elements.json'),
       JSON.stringify({ 57166: { omm: METEOR_OMM, fetched_at: now, last_contact: now, last_offline: null, error: null } }),
     );
-    station = spawn(
-      PYTHON,
-      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--state-dir', join(recordingsDir, 'state'), '--min-free-mb', '1', '--allow-origin', baseURL!],
-      { cwd: STATION_DIR, stdio: 'ignore' },
-    );
+    station = startStation(baseURL!);
     for (let i = 0; i < 100; i++) {
       try {
         if ((await fetch(`http://127.0.0.1:${stationPort}/api/health`)).ok) return;
@@ -161,6 +172,60 @@ test.describe('station view', () => {
     // The tracking dashboard still works, and the header still shows the station.
     await page.getByRole('button', { name: 'Tracking' }).click();
     await expect(panel(page, 'Orbital view')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test('decodes a recording on the station and shows its images', async ({ page }) => {
+    const errors = collectErrors(page);
+    await blockCelestrak(page);
+    await page.goto('/#station');
+    await page.locator('#station-host').fill('127.0.0.1');
+    await page.getByLabel('Port').fill(String(stationPort));
+    await page.getByRole('button', { name: 'Connect' }).click();
+    await expect(page.getByTestId('station-phase')).toHaveText('Connected');
+    const decoded = panel(page, 'Decoded passes');
+    await expect(decoded.getByTestId('satdump-status')).toHaveText('SatDump ready');
+
+    await page.getByLabel('Format').selectOption('cu8');
+    await page.getByRole('button', { name: 'Start recording' }).click();
+    await expect(page.getByTestId('recording-status')).toContainText('Samples');
+    await page.waitForTimeout(1000);
+    await page.getByRole('button', { name: 'Stop recording' }).click();
+    const row = page.getByTestId('recordings-table').locator('tbody tr').first();
+    await expect(row.getByRole('link', { name: 'Data' })).toBeVisible();
+
+    // A manual recording: pick the pipeline. The raw file goes once the images are there.
+    await row.getByRole('combobox', { name: /^Decode / }).selectOption('meteor_m2-x_lrpt');
+    await expect(row.getByTestId('recording-decode')).toHaveText('decoded, 2 images, raw file deleted');
+    await expect(row.getByRole('link', { name: 'Data' })).toHaveCount(0);
+    await expect(row.getByRole('link', { name: 'Meta' })).toBeVisible();
+    const entry = decoded.getByTestId('decode-entry').first();
+    await expect(entry).toContainText('Manual recording');
+    await expect(entry).toContainText('METEOR M2-x LRPT 72k');
+    await expect(entry).toContainText('Decoded · 2 images');
+    const thumbs = entry.getByTestId('decode-thumbnail');
+    await expect(thumbs).toHaveCount(2);
+    await expect(thumbs.first()).toContainText('msu_mr_rgb_221.png'); // composites first
+    await expect.poll(() => thumbs.first().locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(96);
+
+    // Full size, with download; arrows move through the images; Escape closes.
+    await thumbs.first().click();
+    const viewer = page.getByTestId('decode-viewer');
+    await expect(viewer).toContainText('1 / 2');
+    await expect(viewer.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/api\/decodes\/.+\/files\/MSU-MR\/msu_mr_rgb_221\.png\?download=1$/);
+    const download = await page.request.get((await viewer.getByRole('link', { name: 'Download' }).getAttribute('href'))!);
+    expect(download.headers()['content-disposition']).toContain('attachment');
+    await page.keyboard.press('ArrowRight');
+    await expect(viewer).toContainText('MSU-MR/MSU-MR-1.png');
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+
+    // Deleting the images leaves the recording's sidecar.
+    const del = entry.getByRole('button', { name: 'Delete images' });
+    await del.click();
+    await entry.getByRole('button', { name: 'Delete images?' }).click();
+    await expect(decoded.getByTestId('decode-entry')).toHaveCount(0);
+    await expect(row.getByRole('link', { name: 'Meta' })).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -296,7 +361,15 @@ test.describe('station view', () => {
     await expect(schedule.getByTestId('schedule-recent')).toContainText('recorded');
     const row = page.getByTestId('recordings-table').locator('tbody tr').first();
     await expect(row).toContainText('Auto METEOR-M2 3');
-    await expect(row.getByRole('link', { name: 'Data' })).toHaveAttribute('href', /_METEOR-M2-3_57166\.cu8$/);
+    await expect(row.getByRole('link', { name: 'Meta' })).toHaveAttribute('href', /_METEOR-M2-3_57166\.cu8\/meta$/);
+
+    // The Pi decodes the pass with its satellite's pipeline (LRPT from the preset) and deletes the raw file.
+    await expect(sat.getByLabel('decode with')).toHaveValue('meteor_m2-x_lrpt');
+    await expect(row.getByTestId('recording-decode')).toHaveText('decoded, 2 images, raw file deleted');
+    await expect(row.getByRole('link', { name: 'Data' })).toHaveCount(0);
+    const entry = panel(page, 'Decoded passes').getByTestId('decode-entry').first();
+    await expect(entry).toContainText('METEOR-M2 3');
+    await expect(entry.getByTestId('decode-thumbnail')).toHaveCount(2);
 
     // Leave the station as it was.
     await schedule.getByRole('switch', { name: 'Automatic recording' }).click();
@@ -314,11 +387,7 @@ test.describe('station view', () => {
 
     station!.kill();
     await expect(page.getByTestId('station-phase')).toContainText('Reconnecting');
-    station = spawn(
-      PYTHON,
-      ['-m', 'sattrack_station', '--simulate', '--host', '127.0.0.1', '--port', String(stationPort), '--recordings-dir', recordingsDir, '--state-dir', join(recordingsDir, 'state'), '--min-free-mb', '1', '--allow-origin', new URL(page.url()).origin],
-      { cwd: STATION_DIR, stdio: 'ignore' },
-    );
+    station = startStation(new URL(page.url()).origin);
     await expect(page.getByTestId('station-phase')).toHaveText('Connected', { timeout: 30_000 });
   });
 });

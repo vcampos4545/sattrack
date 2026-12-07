@@ -1,13 +1,16 @@
 """The schedule running against the simulated SDR, with a clock the test moves."""
 
 import json
+import sys
 import time
 from collections import namedtuple
+from pathlib import Path
 
 import pytest
 from orbits import BOULDER, ISS, ISS_EPOCH, ISS_OMM, meteor_omm, seed_elements
 
 from sattrack_station.autorecord import RETRY_S, AutoRecorder
+from sattrack_station.decode import Decoder
 from sattrack_station.elements import ElementsStore
 from sattrack_station.recording import Recorder, list_recordings
 from sattrack_station.settings import SettingsError
@@ -28,18 +31,26 @@ class Rig:
         self.station = None
         seed_elements(tmp_path / "state" / "elements.json", ISS_OMM, meteor_omm(90001, "METEOR-M2 3"), fetched_at=ISS_EPOCH)
 
-    def boot(self):
+    def boot(self, satdump=None):
         self.source = SimulatedSource(seed=3)
         recorder = Recorder(self.tmp / "rec", disk_usage=lambda _p: Usage(10**12, 0, self.free))
         self.station = Station(self.source, recorder, retry_s=0.05)
         self.station.on_event = self.events.append
+        self.decoder = None
+        if satdump is not None:
+            self.decoder = Decoder(
+                recorder.directory,
+                self.tmp / "state" / "decode-queue.json",
+                satdump=satdump,
+                active_recording=lambda: (st := recorder.status()) and st["name"],
+            )
 
         def no_network(_id):
             raise AssertionError("tests must not download")
 
         clock = lambda: self.now  # noqa: E731
         elements = ElementsStore(self.tmp / "state" / "elements.json", fetch=no_network, clock=clock)
-        self.auto = AutoRecorder(self.station, elements, self.tmp / "state" / "schedule.json", clock=clock)
+        self.auto = AutoRecorder(self.station, elements, self.tmp / "state" / "schedule.json", decoder=self.decoder, clock=clock)
         self.station.start()
         wait_for(lambda: self.station.device_json()["connected"])
         return self
@@ -321,3 +332,61 @@ def test_bad_pass_action(rig):
         rig.auto.set_pass_action(ISS, rig.passes()[0]["aos"], "explode")
     with pytest.raises(SettingsError):
         rig.auto.set_pass_action(ISS, "2019-01-01T00:00:00.000Z", "skip")
+
+
+@pytest.fixture
+def satdump_rig(tmp_path):
+    fake = tmp_path / "bin" / "satdump"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).with_name("fake_satdump.py")}" "$@"\n')
+    fake.chmod(0o755)
+    r = Rig(tmp_path).boot(satdump=str(fake))
+    yield r
+    r.shutdown()
+
+
+def test_a_recorded_pass_is_decoded_on_the_station_and_its_raw_file_deleted(satdump_rig):
+    rig = satdump_rig
+    state = rig.schedule_iss(decode_pipeline="fake_ok")
+    assert state["decode_after_pass"] is True and state["delete_raw_after_decode"] is True
+    assert state["satellites"][0]["decode_pipeline"] == "fake_ok"
+    rig.at(AOS - 9.5)
+    wait_for(lambda: rig.station.recorder.status()["samples"] > 0)
+    # Nothing runs while the pass is being recorded.
+    assert not rig.decoder.run_next()
+    rig.at(LOS + 5.5)
+    (name,) = rig.names()
+    queued = rig.decoder.state()["queue"]
+    assert [(j["name"], j["pipeline"], j["automatic"], j["norad_id"]) for j in queued] == [(name, "fake_ok", True, ISS)]
+    assert queued[0]["sample_rate_hz"] == 250_000 and queued[0]["center_freq_hz"] == FREQ
+    assert rig.decoder.run_next()
+    (rec,) = list_recordings(rig.tmp / "rec")
+    assert rec["missing_data"] is True and rec["meta_name"]  # raw gone, sidecar kept
+    (result,) = rig.decoder.results()
+    assert result["status"] == "succeeded" and result["raw_deleted"] is True and result["satellite_name"] == "ISS (ZARYA)"
+
+
+def test_no_decode_without_a_pipeline_or_with_decoding_off(satdump_rig):
+    rig = satdump_rig
+    state = rig.schedule_iss()
+    assert state["satellites"][0]["decode_pipeline"] is None  # ISS has no default pipeline
+    rig.auto.set_config({"decode_after_pass": False})
+    rig.auto.put_satellite({"norad_id": ISS, "decode_pipeline": "fake_ok"})
+    rig.at(AOS - 9.5)
+    wait_for(lambda: rig.station.recorder.status()["samples"] > 0)
+    rig.at(LOS + 5.5)
+    assert len(rig.names()) == 1 and rig.decoder.state()["queue"] == []
+
+
+def test_a_missing_satdump_keeps_the_raw_file(tmp_path):
+    rig = Rig(tmp_path).boot(satdump=str(tmp_path / "nowhere" / "satdump"))
+    try:
+        rig.schedule_iss(decode_pipeline="fake_ok")
+        rig.at(AOS - 9.5)
+        wait_for(lambda: rig.station.recorder.status()["samples"] > 0)
+        rig.at(LOS + 5.5)
+        (rec,) = list_recordings(rig.tmp / "rec")
+        assert rec["missing_data"] is False and rig.decoder.state()["queue"] == []
+        assert rig.auto.state()["recent"][0]["outcome"] == "recorded"
+    finally:
+        rig.shutdown()

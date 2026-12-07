@@ -86,6 +86,41 @@ function NowBanner({ schedule, now }: { schedule: ScheduleState; now: number }) 
   return <p className="min-w-0 flex-1 text-[12px]" data-testid="schedule-now">{text}</p>;
 }
 
+function DecodeSettings({ schedule, disabled }: { schedule: ScheduleState; disabled: boolean }) {
+  const setSchedule = useStationStore((s) => s.setSchedule);
+  const decode = useStationStore((s) => s.decode);
+  if (!decode) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-line px-3 py-2 text-[12px]" data-testid="decode-settings">
+      <label className="flex items-center gap-2" title="After a pass is recorded, SatDump decodes it on the Pi with its satellite's pipeline (the Decode column), at low priority, one pass at a time.">
+        <input
+          type="checkbox"
+          checked={schedule.decodeAfterPass}
+          disabled={disabled}
+          onChange={(e) => void setSchedule({ decodeAfterPass: e.target.checked })}
+          className="accent-[#4cc2ff]"
+        />
+        <span className="text-muted">Decode passes on the Pi with SatDump</span>
+      </label>
+      <label className="flex items-center gap-2" title="Only when SatDump succeeded and made at least one image. The sidecar and the images stay. A failed decode always keeps the raw file.">
+        <input
+          type="checkbox"
+          checked={schedule.deleteRawAfterDecode}
+          disabled={disabled}
+          onChange={(e) => void setSchedule({ deleteRawAfterDecode: e.target.checked })}
+          className="accent-[#4cc2ff]"
+        />
+        <span className="text-muted">Delete the raw IQ file after a successful decode</span>
+      </label>
+      {!decode.available && (
+        <span className="text-[11px] text-warn" title={decode.error ?? undefined}>
+          SatDump is not installed on the Pi: passes are not decoded and raw files are kept.
+        </span>
+      )}
+    </div>
+  );
+}
+
 function GeneralSettings({ schedule, disabled }: { schedule: ScheduleState; disabled: boolean }) {
   const setSchedule = useStationStore((s) => s.setSchedule);
   const observer = useObserverStore((s) => s.location);
@@ -146,6 +181,7 @@ function SatelliteRow({ sat, now, disabled }: { sat: ScheduledSatellite; now: nu
   const put = useStationStore((s) => s.putScheduledSatellite);
   const remove = useStationStore((s) => s.removeScheduledSatellite);
   const caps = useStationStore((s) => s.capabilities);
+  const pipelines = useStationStore((s) => s.decode?.pipelines ?? null);
   const gains = useStationStore((s) => s.device?.gainsDb) ?? [];
   const set = (patch: Partial<SatelliteSettings>) => void put(sat.noradId, patch);
   const rates = [...new Set([...(caps?.sampleRatesHz ?? []), sat.sampleRateHz])].sort((a, b) => a - b);
@@ -206,6 +242,22 @@ function SatelliteRow({ sat, now, disabled }: { sat: ScheduledSatellite; now: nu
       <td className="px-2 py-1 whitespace-nowrap">
         <CommitInput ariaLabel={label('minimum peak elevation, degrees')} value={sat.minElevationDeg} format={String} parse={wholeNumber(0, 90)} onCommit={(v) => set({ minElevationDeg: v })} disabled={disabled} className="w-12 text-right" />°
       </td>
+      {pipelines && (
+        <td className="px-2 py-1">
+          <select
+            aria-label={label('decode with')}
+            value={sat.decodePipeline ?? ''}
+            disabled={disabled}
+            onChange={(e) => set({ decodePipeline: e.target.value || null })}
+            className={`${controlClass} w-36 font-sans text-[11px]`}
+            title="SatDump pipeline its passes are decoded with on the Pi"
+          >
+            <option value="">Do not decode</option>
+            {sat.decodePipeline && !pipelines.some((p) => p.id === sat.decodePipeline) && <option value={sat.decodePipeline}>{sat.decodePipeline}</option>}
+            {pipelines.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </td>
+      )}
       <td className={`max-w-56 truncate px-2 py-1 text-[11px] ${note.className}`} title={note.text}>{note.text}</td>
       <td className="px-3 py-1">
         <div className="flex justify-end gap-1">
@@ -322,6 +374,7 @@ export function SchedulePanel() {
   const connected = useStationStore((s) => s.phase === 'connected');
   const offset = useStationStore((s) => s.clockOffsetMs);
   const setSchedule = useStationStore((s) => s.setSchedule);
+  const decodes = useStationStore((s) => s.decode !== null);
   const [showAll, setShowAll] = useState(false);
   const now = useStationNow();
 
@@ -363,9 +416,10 @@ export function SchedulePanel() {
         )}
       </div>
       <GeneralSettings schedule={schedule} disabled={disabled} />
+      <DecodeSettings schedule={schedule} disabled={disabled} />
       {schedule.satellites.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1080px] text-left text-[12px]" data-testid="schedule-satellites">
+          <table className="w-full min-w-[1240px] text-left text-[12px]" data-testid="schedule-satellites">
             <thead className={heading}>
               <tr className="border-b border-line">
                 <th className="px-3 py-1.5 font-medium">On</th>
@@ -377,6 +431,7 @@ export function SchedulePanel() {
                 <th className="px-2 py-1.5 font-medium">Gain</th>
                 <th className="px-2 py-1.5 font-medium">Bias-tee</th>
                 <th className="px-2 py-1.5 font-medium" title="Passes that peak lower are not recorded. A recorded pass runs from horizon to horizon.">Min. peak</th>
+                {decodes && <th className="px-2 py-1.5 font-medium" title="SatDump pipeline its passes are decoded with on the Pi">Decode</th>}
                 <th className="px-2 py-1.5 font-medium">Elements</th>
                 <th className="px-3 py-1.5" />
               </tr>

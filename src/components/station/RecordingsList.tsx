@@ -1,4 +1,5 @@
 import { Download, FileJson, FolderOpen, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { pipelineLabel, type DecodeState, type RecordingDecode } from '../../services/station/decode';
 import { recordingDownloadUrl, type RecordingEntry } from '../../services/station/protocol';
 import { currentStationAddress, useStationStore } from '../../stores/station-store';
 import { formatLocal, formatUtc } from '../../utils/format';
@@ -12,7 +13,52 @@ function duration(r: RecordingEntry): string {
   return '--';
 }
 
-/** Recordings stored on the station, with metadata, download and delete. */
+const decodePending = (r: RecordingEntry) => r.decode?.status === 'queued' || r.decode?.status === 'running';
+
+function decodeNote(d: RecordingDecode | null): { text: string; className: string } | null {
+  if (!d) return null;
+  switch (d.status) {
+    case 'queued':
+      return { text: 'queued for decoding', className: 'text-muted' };
+    case 'running':
+      return { text: 'decoding…', className: 'text-accent' };
+    case 'succeeded':
+      return { text: `decoded, ${d.images} image${d.images === 1 ? '' : 's'}${d.rawDeleted ? ', raw file deleted' : ''}`, className: 'text-ok' };
+    case 'failed':
+      return { text: `decode failed${d.error ? `: ${d.error}` : ''}`, className: 'text-danger' };
+    case 'interrupted':
+      return { text: 'decode interrupted', className: 'text-warn' };
+  }
+}
+
+/** Decode on the station: a pass recording with its satellite's pipeline, or any recording with the one picked. */
+function DecodeAction({ r, decode, disabled }: { r: RecordingEntry; decode: DecodeState; disabled: boolean }) {
+  const start = useStationStore((s) => s.decodeRecording);
+  const schedule = useStationStore((s) => s.schedule);
+  if (r.active || r.missingData || decodePending(r)) return null;
+  const own = r.pass ? (schedule?.satellites.find((s) => s.noradId === r.pass!.noradId)?.decodePipeline ?? null) : null;
+  const title = decode.available
+    ? `Decode ${r.name} on the station with SatDump${decode.queue.length || decode.running ? ' (after the queued jobs)' : ''}`
+    : (decode.error ?? 'SatDump is not installed on the station');
+  return (
+    <select
+      aria-label={`Decode ${r.name}`}
+      value=""
+      disabled={disabled || !decode.available}
+      onChange={(e) => {
+        if (e.target.value) void start(r.name, e.target.value);
+      }}
+      className="w-28 border border-line bg-panel px-1 py-0.5 font-sans text-[11px] disabled:opacity-40"
+      title={title}
+    >
+      <option value="">{r.decode ? 'Decode again…' : 'Decode…'}</option>
+      {own && <option value={own}>{pipelineLabel(own, decode.pipelines)} (its satellite's)</option>}
+      {decode.pipelines.filter((p) => p.id !== own).map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+    </select>
+  );
+}
+
+/** Recordings stored on the station, with metadata, download, decode and delete. */
 export function RecordingsList() {
   const recordings = useStationStore((s) => s.recordings);
   const state = useStationStore((s) => s.recordingsState);
@@ -21,6 +67,7 @@ export function RecordingsList() {
   const disk = useStationStore((s) => s.status?.disk ?? null);
   const refresh = useStationStore((s) => s.refreshRecordings);
   const remove = useStationStore((s) => s.deleteRecording);
+  const decode = useStationStore((s) => s.decode);
   const address = currentStationAddress();
   const connected = phase === 'connected';
 
@@ -46,7 +93,7 @@ export function RecordingsList() {
         <p className="px-3 py-3 text-[12px] text-faint">{connected ? 'No recordings yet.' : 'Connect to the station to see its recordings.'}</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1000px] text-left text-[12px]" data-testid="recordings-table">
+          <table className="w-full min-w-[1100px] text-left text-[12px]" data-testid="recordings-table">
             <thead className="text-[10px] uppercase tracking-[0.12em] text-faint">
               <tr className="border-b border-line">
                 <th className="px-3 py-1.5 font-medium">Start (local)</th>
@@ -64,12 +111,13 @@ export function RecordingsList() {
             <tbody className="font-mono tabular">
               {recordings.map((r) => {
                 const startMs = r.start ? Date.parse(r.start) : Number.NaN;
+                const decoded = decodeNote(r.decode);
                 const notes = [
                   r.active && 'recording now',
                   r.stopReason && r.stopReason !== 'stopped by user' && r.stopReason !== 'end of pass' && r.stopReason,
                   r.droppedSamples > 0 && `${r.droppedSamples.toLocaleString()} samples dropped`,
                   r.retunes > 0 && `retuned ${r.retunes}×`,
-                  r.missingData && 'data file missing',
+                  r.missingData && !r.decode?.rawDeleted && 'data file missing',
                   !r.metaName && 'no metadata',
                 ].filter(Boolean) as string[];
                 return (
@@ -93,9 +141,18 @@ export function RecordingsList() {
                     <td className="px-2 py-1.5 whitespace-nowrap">{r.gainMode === 'auto' ? 'AGC' : r.gainDb !== null ? `${r.gainDb} dB` : '--'}</td>
                     <td className="px-2 py-1.5 text-right">{duration(r)}</td>
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">{r.sizeBytes !== null ? formatBytes(r.sizeBytes) : '--'}</td>
-                    <td className={`px-2 py-1.5 font-sans text-[11px] ${r.active ? 'text-danger' : notes.length ? 'text-warn' : 'text-faint'}`}>{notes.join(' · ')}</td>
+                    <td className="px-2 py-1.5 font-sans text-[11px]">
+                      {notes.length > 0 && <span className={r.active ? 'text-danger' : 'text-warn'}>{notes.join(' · ')}</span>}
+                      {decoded && (
+                        <span className={decoded.className} data-testid="recording-decode">
+                          {notes.length > 0 && <span className="text-faint"> · </span>}
+                          {decoded.text}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-1.5">
                       <div className="flex justify-end gap-1 font-sans">
+                        {decode && <DecodeAction r={r} decode={decode} disabled={!connected} />}
                         {address && !r.active && !r.missingData && (
                           <a href={recordingDownloadUrl(address, r.name)} download={r.name} className={`${buttonClass} flex items-center gap-1`} title={`Download ${r.name}`}>
                             <Download className="size-3" aria-hidden /> Data
@@ -109,8 +166,14 @@ export function RecordingsList() {
                         <ConfirmButton
                           label={<Trash2 className="size-3" aria-label="Delete" />}
                           confirmLabel="Delete?"
-                          title={r.active ? 'Stop the recording before deleting it' : `Delete ${r.name} from the station`}
-                          disabled={!connected || r.active}
+                          title={
+                            r.active
+                              ? 'Stop the recording before deleting it'
+                              : decodePending(r)
+                                ? 'Cancel its decode before deleting it'
+                                : `Delete ${r.name} from the station`
+                          }
+                          disabled={!connected || r.active || decodePending(r)}
                           onConfirm={() => void remove(r.name)}
                         />
                       </div>
