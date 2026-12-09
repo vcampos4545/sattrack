@@ -37,6 +37,11 @@ test('loads real orbital data and renders every panel', async ({ page }, testInf
   expect(speed).toBeLessThan(7.8);
   expect(inclination).toBeCloseTo(51.6, 0);
 
+  // The raw element set behind those numbers, as downloaded.
+  await info.getByRole('button', { name: 'Element set (TLE)' }).click();
+  await expect(info.getByTestId('element-set-text')).toContainText(/^1 25544U .+\n2 25544 /m);
+  await expect(info.getByTestId('element-set')).toContainText(/Source\s*CelesTrak GP, group "stations"/);
+
   // Ground track globe, sky plot and pass table, all driven by the selection.
   const groundTrack = panel(page, 'Ground track & footprint');
   await expect(groundTrack.locator('canvas')).toBeVisible();

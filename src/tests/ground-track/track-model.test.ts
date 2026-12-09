@@ -19,7 +19,7 @@ const ISS = parseTlePair(
 const T0 = Date.UTC(2019, 5, 5, 12, 0, 0);
 
 const records = (n: number, from = 0): SatelliteRecord[] =>
-  Array.from({ length: n }, (_, i) => ({ noradId: 1000 + from + i, name: `OBJ ${from + i}`, category: 'iss', groups: [], tle: ISS }));
+  Array.from({ length: n }, (_, i) => ({ noradId: 1000 + from + i, name: `OBJ ${from + i}`, category: 'iss', groups: [], tle: ISS, tleSourceGroup: null }));
 
 const input = (over: Partial<TrackUpdateInput> = {}): TrackUpdateInput => ({
   nowMs: T0,

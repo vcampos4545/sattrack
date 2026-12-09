@@ -8,7 +8,7 @@ const ISS_TLE = parseTlePair(
   '1 25544U 98067A   19156.50900463  .00003075  00000-0  59442-4 0  9992',
   '2 25544  51.6433  59.2583 0008217  16.4489 347.6017 15.51174618173442',
 );
-const sat: SatelliteRecord = { noradId: 25544, name: 'ISS (ZARYA)', category: 'iss', groups: ['stations'], tle: ISS_TLE };
+const sat: SatelliteRecord = { noradId: 25544, name: 'ISS (ZARYA)', category: 'iss', groups: ['stations'], tle: ISS_TLE, tleSourceGroup: 'stations' };
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const epoch = ISS_TLE.epochMs;

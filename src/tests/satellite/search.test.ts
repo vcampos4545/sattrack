@@ -9,6 +9,7 @@ function rec(noradId: number, name: string, intlDesignator = ''): SatelliteRecor
     category: 'other',
     groups: [],
     tle: { intlDesignator } as SatelliteRecord['tle'],
+    tleSourceGroup: null,
   };
 }
 

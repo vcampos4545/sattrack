@@ -9,7 +9,7 @@ const ISS = parseTlePair(
   '1 25544U 98067A   19156.50900463  .00003075  00000-0  59442-4 0  9992',
   '2 25544  51.6433  59.2583 0008217  16.4489 347.6017 15.51174618173442',
 );
-const RECORDS: SatelliteRecord[] = [{ noradId: ISS.noradId, name: ISS.name, category: 'iss', groups: ['stations'], tle: ISS }];
+const RECORDS: SatelliteRecord[] = [{ noradId: ISS.noradId, name: ISS.name, category: 'iss', groups: ['stations'], tle: ISS, tleSourceGroup: 'stations' }];
 const T = ISS.epochMs + 600_000;
 
 /**

@@ -91,6 +91,12 @@ export interface SatelliteRecord {
   /** CelesTrak groups this object was loaded from. Empty when added by NORAD ID only. */
   groups: CatalogGroupId[];
   tle: TleRecord;
+  /**
+   * The download `tle` was taken from: a CelesTrak group, or `null` when it
+   * came from the individual NORAD id query. When several sources carry the
+   * object, this is the one whose element set was kept (newest epoch).
+   */
+  tleSourceGroup: CatalogGroupId | null;
 }
 
 /** Freshness bucket of an element set relative to the evaluation time. */
