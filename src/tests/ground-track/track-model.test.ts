@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createTrackModel,
-  OTHER_FOOTPRINT,
-  SELECTED_FOOTPRINT,
-  syncTrackedSatellites,
-  updateTrackedSatellites,
+  FOOTPRINT,
+  syncSelectedSatellite,
+  updateTrackModel,
   type TrackUpdateInput,
 } from '../../components/ground-track/track-model';
 import { parseTlePair } from '../../core/orbit/tle-parser';
@@ -18,8 +17,7 @@ const ISS = parseTlePair(
 );
 const T0 = Date.UTC(2019, 5, 5, 12, 0, 0);
 
-const records = (n: number, from = 0): SatelliteRecord[] =>
-  Array.from({ length: n }, (_, i) => ({ noradId: 1000 + from + i, name: `OBJ ${from + i}`, category: 'iss', groups: [], tle: ISS, tleSourceGroup: null }));
+const record = (noradId: number): SatelliteRecord => ({ noradId, name: `OBJ ${noradId}`, category: 'iss', groups: [], tle: ISS, tleSourceGroup: null });
 
 const input = (over: Partial<TrackUpdateInput> = {}): TrackUpdateInput => ({
   nowMs: T0,
@@ -27,48 +25,47 @@ const input = (over: Partial<TrackUpdateInput> = {}): TrackUpdateInput => ({
   observer: DEFAULT_OBSERVER,
   minElevationDeg: 10,
   aheadRevs: 1,
-  selectedId: null,
   ...over,
 });
 
 describe('ground-track model', () => {
-  it('serves the selected object fully on the first frame and budgets the others', () => {
+  it('draws nothing with no selection', () => {
     const model = createTrackModel();
-    syncTrackedSatellites(model, records(20));
-    updateTrackedSatellites(model, input({ selectedId: 1010 }));
-
-    expect(model.selected?.record.noradId).toBe(1010);
-    expect(model.selected?.footprint?.boundary).toHaveLength(SELECTED_FOOTPRINT.points);
-    expect(model.selected?.track?.points.length).toBeGreaterThan(100);
-    // Every object is propagated every frame.
-    expect(model.satellites.every((s) => s.state)).toBe(true);
-    const others = model.satellites.filter((s) => s !== model.selected);
-    const footprints = others.filter((s) => s.footprint).length;
-    const tracks = others.filter((s) => s.track).length;
-    expect(footprints).toBeGreaterThan(0);
-    expect(footprints).toBeLessThan(others.length);
-    expect(tracks).toBeGreaterThan(0);
-    expect(tracks).toBeLessThan(footprints);
-    for (const s of others) if (s.footprint) expect(s.footprint.boundary).toHaveLength(OTHER_FOOTPRINT.points);
-  });
-
-  it('gets every object its footprint and track within a few frames', () => {
-    const model = createTrackModel();
-    syncTrackedSatellites(model, records(20));
-    for (let f = 0; f < 10; f++) updateTrackedSatellites(model, input({ nowMs: T0 + f * 16 }));
+    syncSelectedSatellite(model, null);
+    updateTrackModel(model, input());
     expect(model.selected).toBeNull();
-    expect(model.satellites.every((s) => s.footprint && s.track)).toBe(true);
   });
 
-  it('keeps work already done when the list changes', () => {
-    const recs = records(3);
+  it('computes the selected object\'s state, footprint and track on the first frame', () => {
     const model = createTrackModel();
-    syncTrackedSatellites(model, recs);
-    updateTrackedSatellites(model, input({ selectedId: 1000 }));
-    const kept = model.satellites[0]!;
-    syncTrackedSatellites(model, [recs[0]!, ...records(2, 3)]);
-    expect(model.satellites[0]).toBe(kept);
-    expect(kept.track).not.toBeNull();
-    expect(model.satellites.slice(1).every((s) => s.track === null)).toBe(true);
+    syncSelectedSatellite(model, record(1000));
+    updateTrackModel(model, input());
+    expect(model.selected?.record.noradId).toBe(1000);
+    expect(model.selected?.state).not.toBeNull();
+    expect(model.selected?.footprint?.boundary).toHaveLength(FOOTPRINT.points);
+    expect(model.selected?.track?.points.length).toBeGreaterThan(100);
+  });
+
+  it('keeps the work done while the selection is unchanged, and switches with it', () => {
+    const a = record(1000);
+    const model = createTrackModel();
+    syncSelectedSatellite(model, a);
+    updateTrackModel(model, input());
+    const kept = model.selected!;
+    const track = kept.track;
+
+    syncSelectedSatellite(model, a);
+    updateTrackModel(model, input({ nowMs: T0 + 16 }));
+    expect(model.selected).toBe(kept);
+    expect(kept.track).toBe(track);
+
+    syncSelectedSatellite(model, record(2000));
+    expect(model.selected?.record.noradId).toBe(2000);
+    expect(model.selected?.track).toBeNull();
+    updateTrackModel(model, input({ nowMs: T0 + 32 }));
+    expect(model.selected?.track).not.toBeNull();
+
+    syncSelectedSatellite(model, null);
+    expect(model.selected).toBeNull();
   });
 });

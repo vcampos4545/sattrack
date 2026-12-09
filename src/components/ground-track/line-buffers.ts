@@ -20,7 +20,6 @@
  */
 import type { InterleavedBufferAttribute } from 'three';
 import type { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
-import type { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 
 /** Extra capacity on growth, so a track that gains a sample or two does not reallocate again. */
 const HEADROOM = 1.25;
@@ -31,7 +30,7 @@ function capacityOf(attr: InterleavedBufferAttribute | undefined): number {
 }
 
 /** Segment capacity of the geometry's position buffer (0 before the first positions). */
-export function lineCapacity(geometry: LineSegmentsGeometry): number {
+export function lineCapacity(geometry: LineGeometry): number {
   return capacityOf(geometry.getAttribute('instanceStart') as InterleavedBufferAttribute | undefined);
 }
 
@@ -109,58 +108,5 @@ export function updateLinePositions(geometry: LineGeometry, positions: Float32Ar
     if (attr) geometry.dispose();
     geometry.setPositions(padPolyline(positions, Math.ceil(segments * HEADROOM)));
   }
-  geometry.instanceCount = segments;
-}
-
-/** Position and color segment arrays of a geometry, written in place by the caller. */
-export interface SegmentBuffers {
-  /** [start xyz, end xyz] per segment. */
-  positions: Float32Array;
-  /** [start rgb, end rgb] per segment. */
-  colors: Float32Array;
-  /** Segments the arrays can hold. */
-  capacity: number;
-}
-
-/**
- * Writable buffers for independent segments (several polylines merged into
- * one draw call), holding at least `segments`. Existing buffers are reused;
- * growing goes through `geometry.dispose()` for the same reason as
- * `updateLinePositions`. Write the arrays, then call `commitSegments`.
- */
-export function segmentBuffers(geometry: LineSegmentsGeometry, segments: number): SegmentBuffers {
-  const pos = geometry.getAttribute('instanceStart') as InterleavedBufferAttribute | undefined;
-  const col = geometry.getAttribute('instanceColorStart') as InterleavedBufferAttribute | undefined;
-  let capacity = capacityOf(pos);
-  if (segments > capacity || capacityOf(col) !== capacity) {
-    if (pos) geometry.dispose();
-    capacity = Math.max(1, Math.ceil(segments * HEADROOM));
-    geometry.setPositions(new Float32Array(capacity * 6));
-    geometry.setColors(new Float32Array(capacity * 6));
-  }
-  const p = geometry.getAttribute('instanceStart') as InterleavedBufferAttribute;
-  const c = geometry.getAttribute('instanceColorStart') as InterleavedBufferAttribute;
-  return { positions: p.data.array as Float32Array, colors: c.data.array as Float32Array, capacity };
-}
-
-/**
- * Uploads what was written into `segmentBuffers` and sets the draw count.
- * `positionRange` / `colorRange` are [first, end) segment ranges that changed
- * (null: none); only those are sent to the GPU.
- */
-export function commitSegments(
-  geometry: LineSegmentsGeometry,
-  segments: number,
-  positionRange: readonly [number, number] | null,
-  colorRange: readonly [number, number] | null,
-): void {
-  const mark = (name: string, range: readonly [number, number] | null) => {
-    if (!range || range[1] <= range[0]) return;
-    const data = (geometry.getAttribute(name) as InterleavedBufferAttribute).data;
-    data.addUpdateRange(range[0] * 6, (range[1] - range[0]) * 6);
-    data.needsUpdate = true;
-  };
-  mark('instanceStart', positionRange);
-  mark('instanceColorStart', colorRange);
   geometry.instanceCount = segments;
 }

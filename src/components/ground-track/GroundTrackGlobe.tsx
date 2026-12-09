@@ -1,7 +1,7 @@
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Crosshair, Globe } from 'lucide-react';
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { observerFootprintVisibility } from '../../core/orbit/footprint';
 import { groundTrackHeadingDeg } from '../../core/orbit/ground-track';
 import { useSelectedSatellite } from '../../hooks/use-selected-satellite';
@@ -19,26 +19,18 @@ import { GroundTrackPath } from './GroundTrackPath';
 import { SatelliteFootprint } from './SatelliteFootprint';
 import { geoToVector, GT_COLORS } from './scene-geometry';
 import { CameraFollow, GlobeSurface, ObserverMarker, SubSatelliteMarker } from './scene-objects';
-import { hitTest, MarkerOverlay, OtherFootprints, OtherMarkers, OtherTracks, type MarkerHit } from './tracked-layers';
-import { createTrackModel, MAX_TRACKED_SATELLITES, syncTrackedSatellites, updateTrackedSatellites, type TrackModel } from './track-model';
+import { createTrackModel, syncSelectedSatellite, updateTrackModel, type TrackModel } from './track-model';
 
 /** Choices for the predicted track length, orbital periods. */
 const AHEAD_CHOICES = [1, 2, 3] as const;
 const CAMERA_DISTANCE = 3.6;
 /** Footprint mask slider range, degrees (the setting itself accepts 0-89). */
 const MIN_EL_SLIDER_MAX = 60;
-/** A press that moves less than this (px) is a click, not a drag. */
-const DRAG_THRESHOLD_PX = 4;
 
 /**
  * Secondary 3D globe (spec section 5): past and predicted ground track, the
  * coverage footprint for the configured minimum elevation, the current
- * sub-satellite point and the observer.
- *
- * Normally it shows the selected object. With the "Tracked only" filter on it
- * shows every visible Tracked-list object (up to MAX_TRACKED_SATELLITES) in
- * its category color; the selected one keeps its own colors, is drawn on top
- * and drives the readout. Click a marker to select that object.
+ * sub-satellite point and the observer, for the selected object only.
  *
  * Earth-fixed view: the globe does not rotate with time because ground-track
  * points are already Earth-fixed. All positions come from core/orbit (through
@@ -46,9 +38,6 @@ const DRAG_THRESHOLD_PX = 4;
  */
 export function GroundTrackGlobe() {
   const record = useSatelliteStore(selectSelectedSatellite);
-  const trackedOnly = useSatelliteStore((s) => s.trackedOnly);
-  const visible = useSatelliteStore((s) => s.visible);
-  const select = useSatelliteStore((s) => s.select);
   const observer = useObserverStore((s) => s.location);
   const minElevationDeg = useSettingsStore((s) => s.footprintMinElevationDeg);
   // Track length is a persisted preference; follow mode is per session (a drag turns it off).
@@ -57,26 +46,10 @@ export function GroundTrackGlobe() {
   const setAheadRevs = (v: number) => updateSettings({ groundTrackAheadRevs: v });
   const [follow, setFollow] = useState(true);
 
-  const shown = useMemo((): SatelliteRecord[] => {
-    if (!trackedOnly) return record ? [record] : [];
-    const list = visible.slice(0, MAX_TRACKED_SATELLITES);
-    if (record && !list.includes(record)) list.push(record);
-    return list;
-  }, [trackedOnly, visible, record]);
-  const multi = shown.length > 1;
-
   const model = useRef<TrackModel>(createTrackModel());
-  const labels = useRef(new Map<number, HTMLElement>());
-  const hits = useRef<MarkerHit[]>([]);
-  const press = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
 
   // Start looking at the observer; follow mode then swings to the satellite.
   const [initialCamera] = useState(() => geoToVector(observer.latitudeDeg, observer.longitudeDeg, CAMERA_DISTANCE).toArray());
-
-  const local = (e: React.PointerEvent) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
 
   return (
     <Panel
@@ -103,32 +76,9 @@ export function GroundTrackGlobe() {
     >
       <div
         className="absolute inset-0"
-        onPointerDown={(e) => {
-          if (e.button === 0) press.current = { ...local(e), dragged: false };
-        }}
+        // A drag means the user wants to look around: stop following.
         onPointerMove={(e) => {
-          const p = local(e);
-          const d = press.current;
-          if (e.buttons === 0 || !d) {
-            e.currentTarget.style.cursor = hitTest(hits.current, p.x, p.y) !== null ? 'pointer' : '';
-            return;
-          }
-          if (!d.dragged && Math.hypot(p.x - d.x, p.y - d.y) >= DRAG_THRESHOLD_PX) {
-            d.dragged = true;
-            // A drag means the user wants to look around: stop following.
-            if (follow) setFollow(false);
-          }
-        }}
-        onPointerUp={(e) => {
-          const d = press.current;
-          press.current = null;
-          if (!d || d.dragged) return;
-          const p = local(e);
-          const id = hitTest(hits.current, p.x, p.y);
-          if (id !== null) select(id);
-        }}
-        onPointerCancel={() => {
-          press.current = null;
+          if (e.buttons !== 0 && follow) setFollow(false);
         }}
       >
         <WebGLGuard view="Ground track globe">
@@ -143,32 +93,26 @@ export function GroundTrackGlobe() {
         >
           <GroundTrackScene
             model={model}
-            shown={shown}
-            selectedId={record?.noradId ?? null}
+            record={record}
             aheadRevs={aheadRevs}
             observer={observer}
             minElevationDeg={minElevationDeg}
             follow={follow}
             markerColor={record ? CATEGORY_COLORS[record.category] : GT_COLORS.subPoint}
-            labels={labels}
-            hits={hits}
           />
           <OrbitControls enablePan={false} enableDamping dampingFactor={0.12} rotateSpeed={0.5} minDistance={1.35} maxDistance={8} />
         </Canvas>
           )}
         </WebGLGuard>
-        {multi && <Labels shown={shown} selectedId={record?.noradId ?? null} labels={labels} />}
       </div>
 
-      <Legend multi={multi} />
+      <Legend />
       {record ? (
         <Readout model={model} observer={observer} minElevationDeg={minElevationDeg} />
       ) : (
-        shown.length === 0 && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 text-center text-[12px] text-muted">
-            Select an object to show its ground track and footprint.
-          </div>
-        )
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 text-center text-[12px] text-muted">
+          Select an object to show its ground track and footprint.
+        </div>
       )}
     </Panel>
   );
@@ -176,80 +120,36 @@ export function GroundTrackGlobe() {
 
 interface SceneProps {
   model: RefObject<TrackModel>;
-  shown: readonly SatelliteRecord[];
-  selectedId: number | null;
+  record: SatelliteRecord | null;
   aheadRevs: number;
   observer: ObserverLocation;
   minElevationDeg: number;
   follow: boolean;
   markerColor: string;
-  labels: RefObject<Map<number, HTMLElement>>;
-  hits: RefObject<MarkerHit[]>;
 }
 
-function GroundTrackScene({ model, shown, selectedId, aheadRevs, observer, minElevationDeg, follow, markerColor, labels, hits }: SceneProps) {
+function GroundTrackScene({ model, record, aheadRevs, observer, minElevationDeg, follow, markerColor }: SceneProps) {
   // Runs before the other frame callbacks (priority -1) so every layer sees the same instant.
   useFrame(() => {
     const time = useTimeStore.getState();
-    syncTrackedSatellites(model.current, shown);
-    updateTrackedSatellites(model.current, {
+    syncSelectedSatellite(model.current, record);
+    updateTrackModel(model.current, {
       nowMs: getSimTimeMs(),
       rate: time.paused ? 0 : time.rate,
       observer,
       minElevationDeg,
       aheadRevs,
-      selectedId,
     });
   }, -1);
   return (
     <>
       <GlobeSurface />
-      <OtherFootprints model={model} />
-      <OtherTracks model={model} />
       <SatelliteFootprint model={model} />
       <GroundTrackPath model={model} />
       <ObserverMarker observer={observer} model={model} />
-      <OtherMarkers model={model} />
       <SubSatelliteMarker model={model} color={markerColor} />
-      <MarkerOverlay model={model} labels={labels} hits={hits} />
       <CameraFollow model={model} enabled={follow} />
     </>
-  );
-}
-
-/** Name labels next to the markers; `MarkerOverlay` positions them every frame. */
-function Labels({
-  shown,
-  selectedId,
-  labels,
-}: {
-  shown: readonly SatelliteRecord[];
-  selectedId: number | null;
-  labels: RefObject<Map<number, HTMLElement>>;
-}) {
-  return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-      {shown.map((r) => {
-        const selected = r.noradId === selectedId;
-        return (
-          <span
-            key={r.noradId}
-            ref={(el) => {
-              if (el) labels.current.set(r.noradId, el);
-              else labels.current.delete(r.noradId);
-            }}
-            className={`absolute top-0 left-0 font-mono text-[10px] leading-none whitespace-nowrap ${selected ? 'font-semibold' : 'font-medium'}`}
-            style={{
-              visibility: 'hidden',
-              color: selected ? GT_COLORS.label : CATEGORY_COLORS[r.category],
-              textShadow: `0 0 2px ${GT_COLORS.halo}, 0 0 2px ${GT_COLORS.halo}, 0 0 3px ${GT_COLORS.halo}`,
-            }}
-          >
-            {r.name}
-          </span>
-        );
-      })}
-    </div>
   );
 }
 
@@ -303,7 +203,7 @@ function Readout({
   );
 }
 
-function Legend({ multi }: { multi: boolean }) {
+function Legend() {
   const item = (swatch: ReactNode, label: string) => (
     <li className="flex items-center gap-1.5">
       {swatch}
@@ -317,7 +217,6 @@ function Legend({ multi }: { multi: boolean }) {
       {item(bar(GT_COLORS.future), 'Predicted')}
       {item(<span className="inline-block size-2.5 rounded-full border" style={{ borderColor: GT_COLORS.footprint }} />, 'Footprint')}
       {item(<span className="inline-block size-2 rotate-45" style={{ background: GT_COLORS.observer }} />, 'Observer')}
-      {multi && item(<span className="inline-block size-2 rounded-full bg-muted" />, 'Tracked (click to select)')}
     </ul>
   );
 }
