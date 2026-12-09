@@ -4,6 +4,7 @@ import { CATEGORY_LABELS } from '../../types/satellite';
 import { CATEGORY_COLORS } from '../../utils/category-colors';
 import { formatLatitude, formatLongitude, formatNumber, formatUtc } from '../../utils/format';
 import { ElementSetPanel } from './ElementSetPanel';
+import { OrbitalElementsPanel } from './OrbitalElementsPanel';
 import { TrackButton } from './TrackButton';
 
 const FRESHNESS_CLASS = { fresh: 'text-ok', aging: 'text-warn', stale: 'text-danger' } as const;
@@ -32,8 +33,8 @@ function epochWarning(ageDays: number, freshness: 'aging' | 'stale'): string {
 
 /**
  * Selected-object strip: identity, live propagated state at simulation time
- * and element-set metadata (inclination, period, epoch age), plus the raw
- * downloaded element set on demand.
+ * and element-set metadata (inclination, period, epoch age), plus, on demand,
+ * the mean orbital elements and the raw downloaded element set side by side.
  */
 export function SatelliteInfo() {
   const { record, state, error, timeMs } = useSelectedSatellite(1);
@@ -88,7 +89,13 @@ export function SatelliteInfo() {
         </p>
       )}
       {error && <p className="col-span-full text-[12px] text-danger">{error}</p>}
-      <ElementSetPanel record={record} />
+      <div
+        className="col-span-full grid min-w-0 gap-x-6 gap-y-1.5 border-t border-line pt-1.5 md:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]"
+        data-testid="element-details"
+      >
+        <OrbitalElementsPanel record={record} timeMs={timeMs} />
+        <ElementSetPanel record={record} />
+      </div>
     </section>
   );
 }
