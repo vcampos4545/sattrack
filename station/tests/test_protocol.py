@@ -9,16 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from sattrack_station.demod import decode_audio_frame
 from sattrack_station.autorecord import AutoRecorder
 from sattrack_station.decode import Decoder
 from sattrack_station.elements import ElementsStore, OfflineError
 from sattrack_station.recording import Recorder
-from sattrack_station.server import MAX_QUEUED_AUDIO, Client, ProtocolError, ServerConfig, create_app, parse_client_message
-from sattrack_station.settings import StationSettings
+from sattrack_station.server import ProtocolError, ServerConfig, create_app, parse_client_message
 from sattrack_station.sources import SimulatedSource
 from sattrack_station.spectrum import decode_frame
-from sattrack_station.station import AudioQueue, SampleRing, Station
+from sattrack_station.station import SampleRing, Station
 
 Usage = namedtuple("Usage", "total used free")
 
@@ -158,133 +156,24 @@ def test_subscribe_toggles_frames(make_client):
         assert recv_frame(ws)["fft_size"] == 2048
 
 
-def recv_audio(ws, count, limit=400):
-    """The next ``count`` audio frames."""
-    frames = []
-    for _ in range(limit):
-        msg = ws.receive()
-        if msg.get("bytes") and msg["bytes"][0] == 2:
-            frames.append(decode_audio_frame(msg["bytes"]))
-            if len(frames) == count:
-                return frames
-    raise AssertionError("no audio frames")
-
-
-def test_audio_streams_only_to_clients_that_ask(make_client):
+def test_removed_audio_settings_and_subscription_are_ignored(make_client):
+    """An older client may still send the removed FM audio fields; nothing fails."""
     tc = make_client()
-    station = tc.app.state.hub.station
-    with tc.websocket_connect("/ws?spectrum=0") as a, tc.websocket_connect("/ws?spectrum=0") as b:
-        hello = wait_connected(a)
-        audio = hello["capabilities"]["audio"]
-        assert audio["sample_rate_hz"] == 48_000 and [m["id"] for m in audio["modes"]] == ["wfm", "nfm"]
-        assert hello["settings"]["vfo_freq_hz"] == 137_900_000 and hello["settings"]["squelch_db"] is None
-        wait_connected(b)
-        assert not station._audio_queue.enabled
-
-        a.send_text(json.dumps({"type": "set", "id": 1, "params": {"vfo_freq_hz": 137_750_000, "demod_mode": "nfm"}}))
-        assert recv_until(a, "ack")["settings"]["vfo_freq_hz"] == 137_750_000
-        a.send_text(json.dumps({"type": "subscribe", "id": 2, "audio": True}))
-        assert recv_until(a, "ack")["id"] == 2
-        frames = recv_audio(a, 16)
-        assert [f["seq"] for f in frames] == list(range(frames[0]["seq"], frames[0]["seq"] + 16))
-        assert all(f["vfo_freq_hz"] == 137_750_000 and not f["squelched"] for f in frames)
-        # It is the simulator's 1 kHz tone.
-        pcm = np.concatenate([f["audio"] for f in frames[4:]])
-        spec = np.abs(np.fft.rfft(pcm * np.hanning(len(pcm))))
-        assert np.argmax(spec) * 48_000 / len(pcm) == pytest.approx(1000, abs=5)
-
-        # A squelch above the signal turns frames into bare headers.
-        a.send_text(json.dumps({"type": "set", "id": 3, "params": {"squelch_db": 0}}))
-        recv_until(a, "ack")
-        assert recv_audio(a, 6)[-1]["squelched"]
-
-        # The other client got none of it.
-        b.send_text(json.dumps({"type": "ping", "id": 9}))
+    with tc.websocket_connect("/ws?spectrum=0") as ws:
+        hello = wait_connected(ws)
+        assert "audio" not in hello["capabilities"]
+        assert "vfo_freq_hz" not in hello["settings"]
+        ws.send_text(json.dumps({"type": "set", "id": 1, "params": {"vfo_freq_hz": 137_750_000, "squelch_db": None}}))
+        ack = recv_until(ws, "ack")
+        assert ack["id"] == 1 and "vfo_freq_hz" not in ack["settings"]
+        ws.send_text(json.dumps({"type": "subscribe", "id": 2, "audio": True}))
+        assert recv_until(ws, "ack")["id"] == 2
+        ws.send_text(json.dumps({"type": "ping", "id": 3}))
         while True:
-            msg = b.receive()
+            msg = ws.receive()
             assert not msg.get("bytes")
             if json.loads(msg["text"])["type"] == "pong":
                 break
-
-        a.send_text(json.dumps({"type": "subscribe", "id": 4, "audio": False}))
-        while recv_until(a, "ack")["id"] != 4:
-            pass
-        assert not station._audio_queue.enabled
-
-
-def test_audio_stops_when_the_listener_disconnects(make_client):
-    tc = make_client()
-    station = tc.app.state.hub.station
-    with tc.websocket_connect("/ws?spectrum=0") as ws:
-        wait_connected(ws)
-        ws.send_text(json.dumps({"type": "subscribe", "id": 1, "audio": True}))
-        recv_audio(ws, 1)
-    deadline = time.monotonic() + 3
-    while station._audio_queue.enabled and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not station._audio_queue.enabled
-
-
-def test_audio_does_not_cost_a_recording_any_samples(make_client, monkeypatch):
-    """A demodulator far too slow for real time loses audio, not IQ."""
-    from sattrack_station import station as station_module
-
-    class Slow:
-        def __init__(self, *args):
-            pass
-
-        def set_offset(self, _hz):
-            pass
-
-        def process(self, _raw):
-            time.sleep(1.0)
-            return np.zeros(10, dtype=np.float32), -50.0
-
-        def squelch(self, audio, _level, _threshold):
-            return audio
-
-    monkeypatch.setattr(station_module, "FmDemodulator", Slow)
-    tc = make_client()
-    with tc.websocket_connect("/ws") as ws:
-        wait_connected(ws)
-        ws.send_text(json.dumps({"type": "subscribe", "id": 1, "audio": True}))
-        ws.send_text(json.dumps({"type": "record_start", "id": 2, "format": "cu8"}))
-        recv_until(ws, "recording_started")
-        time.sleep(2.5)
-        ws.send_text(json.dumps({"type": "record_stop", "id": 3}))
-        stopped = recv_until(ws, "recording_stopped")["recording"]
-        assert stopped["dropped_samples"] == 0
-        assert stopped["samples"] > 2 * 1_024_000
-        status = recv_until(ws, "status")
-        while status["audio"]["dropped_samples"] == 0:
-            status = recv_until(ws, "status")
-
-
-def test_audio_queue_is_bounded_and_drops_the_oldest():
-    s = StationSettings(sample_rate_hz=1_000_000)
-    q = AudioQueue(max_seconds=0.35)
-    blocks = [np.full(200_000, i, dtype=np.uint8) for i in range(5)]  # 0.1 s each
-    q.push(blocks[0], s)
-    assert q.pop(0) is None  # nobody listens
-    q.set_enabled(True)
-    for b in blocks:
-        q.push(b, s)
-    assert q.dropped_samples == 200_000
-    assert [int(q.pop(0)[0][0]) for _ in range(3)] == [2, 3, 4]
-    assert q.pop(0) is None
-    q.push(blocks[0], s)
-    q.set_enabled(False)
-    assert q.pop(0) is None
-
-
-def test_slow_client_keeps_only_recent_audio():
-    c = Client(ws=None)
-    c.offer_audio(b"x")
-    assert not c.audio_frames
-    c.audio = True
-    for i in range(MAX_QUEUED_AUDIO + 5):
-        c.offer_audio(bytes([i]))
-    assert len(c.audio_frames) == MAX_QUEUED_AUDIO and c.audio_frames[0] == bytes([5])
 
 
 def test_recording_over_the_protocol_and_http(make_client, tmp_path):

@@ -27,7 +27,7 @@ What it does:
 - **Time controls**: pause, step, speed, reverse, jump, back to live. Every
   view follows the simulation clock.
 - **Station view** for an RTL-SDR on a Raspberry Pi: live spectrum and
-  waterfall, tuning, gain, sample rate, FM audio, raw IQ recording to the Pi's disk
+  waterfall, tuning, gain, sample rate, raw IQ recording to the Pi's disk
   with SigMF metadata, unattended recording of scheduled passes, and decoding
   them into images on the Pi with SatDump (see [Station view](#station-view-rtl-sdr-on-a-raspberry-pi)).
 - **Settings, persistence, offline operation and error handling** (see
@@ -99,11 +99,10 @@ src/
     place-search.ts    Offline place search over the bundled GeoNames extract
     pass-search.ts     Serializable pass-search job (worker and main-thread fallback)
     pass-scheduler.ts  When to recompute passes; drives the worker
-    station/protocol.ts       Station messages, spectrum and audio frame decoding, addresses (pure)
+    station/protocol.ts       Station messages, spectrum frame decoding, addresses (pure)
     station/schedule.ts       Automatic recording schedule: types, parsing, presets (pure)
     station/decode.ts         Decoding on the station: queue, results, image URLs (pure)
-    station/station-client.ts Station WebSocket: reconnect, watchdog, request/ack, spectrum and audio subscription
-    station/audio/            Audio playback: jitter buffer (pure), AudioWorklet, player
+    station/station-client.ts Station WebSocket: reconnect, watchdog, request/ack, spectrum subscription
   data/places.json     Bundled place list (built by scripts/build-places.mjs)
   workers/             pass-prediction.worker.ts
   stores/              Zustand stores (see contracts)
@@ -517,10 +516,7 @@ decoding `refreshDecodes()`, `decodeRecording(name, pipeline?)`,
 `cancelDecode(name)`, `deleteDecode(id)`.
 Spectrum frames bypass the store: `subscribeSpectrum(listener)` delivers them
 and, while any listener exists, asks the station to stream them.
-`applyServerMessage` is the pure reducer for station messages. Audio frames work
-the same way through `subscribeAudio`; `stores/station-audio-store.ts` uses it
-for `play()` and `stop()` and holds the playback state (never persisted: sound
-only starts from a click).
+`applyServerMessage` is the pure reducer for station messages.
 
 **Views.** The header switches between Tracking (the dashboard below) and
 Station (`components/station/StationView.tsx`). `hooks/use-app-view.ts` keeps
@@ -724,8 +720,7 @@ the stores. Spec edge cases and where they are tested:
 | Time zones | `time/time-zones` (half-hour and 45-minute offsets, DST change, date rollover), `time/time-controls` |
 | Persistence | `stores/persistence` (reload round trips, corrupted and older stored data) |
 | Data health | `services/catalog-health`, `services/satellite-catalog` |
-| Station protocol and connection | `station/protocol` (spectrum and audio frame decoding, message parsing, addresses), `station/station-client` (backoff, refusals, watchdog, request/ack, spectrum and audio subscription) |
-| Station audio | `station/jitter-buffer` (start, underrun, stalls, clock drift, long frames), `station/station-audio-store` (play/stop, reconnect, lost frames, volume) |
+| Station protocol and connection | `station/protocol` (spectrum frame decoding, message parsing, addresses), `station/station-client` (backoff, refusals, watchdog, request/ack, spectrum subscription) |
 | Spectrum and waterfall mapping | `station/spectrum-layout` (frequency and dB to pixels, peak-keeping resampling, retuned history, ticks, auto range, palette, tuning input) |
 | Automatic recording | `station/schedule` (parsing, commands, presets, countdowns), `station/station-client` (schedule commands, clock difference) |
 
@@ -753,8 +748,7 @@ the production build in Chromium with software WebGL and check that:
   globe draws the whole list while it is on.
 - the Station view against the real station service with its simulated SDR
   (started on a free port by the test): connect, spectrum frames drawn,
-  preset, typed and Shift+click tuning, FM audio (the tone that reaches the
-  speakers, in both modes, mute and squelch), a cu8 recording listed with its download
+  preset, typed and click tuning, a cu8 recording listed with its download
   link, two-click delete, a scheduled pass recorded by itself until LOS, and reconnecting after the station restarts. These
   tests are skipped when `station/.venv` does not exist (see
   [station/README.md](station/README.md#development)).
@@ -786,14 +780,13 @@ still works where module workers are unavailable (and in the unit tests).
 
 ## Station view (RTL-SDR on a Raspberry Pi)
 
-![Station view: spectrum and waterfall of the simulated SDR around 137.9 MHz, FM audio playing from the amber listening marker at 138.2 MHz, receiver controls and a recording in progress](docs/screenshots/station.jpg)
+![Station view: spectrum and waterfall of the simulated SDR around 137.9 MHz, receiver controls and a recording in progress](docs/screenshots/station.jpg)
 
 The Station tab in the header controls an RTL-SDR attached to a Raspberry Pi
 running the station service ([`station/`](station/README.md), Python). The Pi
-does the radio work: it computes the spectrum, demodulates FM and records raw IQ
-to its own disk. The browser only sends commands, draws the spectrum frames it
-receives and plays the audio, so the Wi-Fi link carries about 60 KB/s (160 KB/s
-while listening) rather than megabytes of IQ.
+does the radio work: it computes the spectrum and records raw IQ to its own
+disk. The browser only sends commands and draws the spectrum frames it
+receives, so the Wi-Fi link carries about 60 KB/s rather than megabytes of IQ.
 The rest of SatTrack works the same with no station.
 
 - **Connection.** Pi host name or IP, port (8765) and an optional token,
@@ -811,23 +804,14 @@ The rest of SatTrack works the same with no station.
   received) instead of smearing. The frequency axis is in MHz. The color range
   is either Auto (10 dB under the noise floor to 5 dB over the strongest
   signal, smoothed) or fixed min/max dB. Hovering shows frequency and level.
-- **Tuning**, as in SDR++: click a frequency to listen to it, Shift+click to
-  center it (the "Click sets" toggle swaps the two), drag sideways to pan,
-  scroll to step; all snap to the chosen step. The frequency field
+- **Tuning**, as in SDR++: click a frequency to center it, drag sideways to
+  pan, scroll to step; all snap to the chosen step. The frequency field
   accepts MHz or a unit (`137.9`, `137900 kHz`) and has step buttons, plus the
   Meteor LRPT frequencies.
 - **Receiver.** Sample rate (RTL-SDR rates; locked while recording), manual
   gain from the dongle's gain table or AGC, PPM, bias-tee, FFT size, frame
   rate and averaging. Every client shares the one device state: a change from
   another browser shows up here.
-- **FM audio.** The Pi demodulates wideband (broadcast) or narrowband FM at the
-  listening frequency, the amber marker, anywhere in the received band, and
-  streams 48 kHz mono PCM while someone listens. Adjustable filter bandwidth
-  and squelch (shared by all browsers); play/stop, volume and mute (per
-  browser); playback state, buffer, underruns and lost frames. It keeps playing
-  in the Tracking view, where the Station tab shows a speaker. The player needs
-  a secure page, so open SatTrack at `localhost`. Details:
-  [station/README.md](station/README.md#listening-to-fm).
 - **Recording.** Format (cu8, cs16, cf32, WAV), the data rate and how long the
   free space lasts at that rate, start and stop, elapsed time, bytes and
   samples written, dropped samples if the disk falls behind, and why the last
@@ -862,8 +846,7 @@ The rest of SatTrack works the same with no station.
 ![Automatic recording panel: METEOR-M2 4 being recorded with a countdown to LOS, per-satellite settings, and upcoming passes with skipped ones and why](docs/screenshots/station-schedule.jpg)
 
 Code: `components/station/` (view and canvas), `services/station/` (protocol
-client and audio playback), `stores/station-store.ts`,
-`stores/station-audio-store.ts`. The wire protocol is documented in
+client), `stores/station-store.ts`. The wire protocol is documented in
 [`station/PROTOCOL.md`](station/PROTOCOL.md).
 
 To try it without hardware, start the simulator and connect to `localhost`:
@@ -900,6 +883,6 @@ connection.
 - **Storage limits.** If the browser evicts IndexedDB, the next launch simply
   downloads again.
 - **Station.** One RTL-SDR per station, plain HTTP and WebSocket for a
-  trusted home network (no TLS). FM audio is mono and live only: no AM or SSB,
-  stereo, RDS or decoding. Recordings are raw IQ for SatDump or similar tools.
+  trusted home network (no TLS). No live audio demodulation. Recordings are
+  raw IQ for SatDump or similar tools.
 
