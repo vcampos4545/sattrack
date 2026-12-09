@@ -1,7 +1,7 @@
 /**
  * WebSocket client for the Pi station. Owns the connection lifecycle:
  * connect, hello check, reconnect with backoff, liveness watchdog, request /
- * ack matching, and spectrum and audio subscription. No React and no store: it reports
+ * ack matching, and spectrum subscription. No React and no store: it reports
  * through the callbacks it is given (see `stores/station-store.ts`).
  *
  * Phases:
@@ -17,13 +17,9 @@ import {
   CLOSE_FORBIDDEN_ORIGIN,
   CLOSE_UNAUTHORIZED,
   STATION_PROTOCOL_VERSION,
-  FRAME_KIND_AUDIO,
-  decodeAudioFrame,
   decodeSpectrumFrame,
-  frameKind,
   parseServerMessage,
   stationWsUrl,
-  type AudioFrame,
   type RecordingStatus,
   type ServerMessage,
   type SpectrumFrame,
@@ -61,7 +57,6 @@ export interface StationClientEvents {
   onPhase(phase: StationPhase, info: PhaseInfo): void;
   onMessage(msg: ServerMessage): void;
   onFrame(frame: SpectrumFrame): void;
-  onAudio(frame: AudioFrame): void;
 }
 
 export interface StationClientDeps {
@@ -119,7 +114,6 @@ export class StationClient {
   private socket: WebSocketLike | null = null;
   private socketSpectrum = false;
   private spectrumWanted = false;
-  private audioWanted = false;
   private phase: StationPhase = 'idle';
   private attempt = 0;
   private retryTimer: unknown = null;
@@ -175,13 +169,6 @@ export class StationClient {
       this.socketSpectrum = on;
       this.send({ type: 'subscribe', spectrum: on });
     }
-  }
-
-  /** Whether this client wants audio. Sent on change and on every (re)connect. */
-  setAudioWanted(on: boolean): void {
-    if (on === this.audioWanted) return;
-    this.audioWanted = on;
-    if (this.socket && this.phase === 'connected') this.send({ type: 'subscribe', audio: on });
   }
 
   setSettings(patch: StationSettingsPatch): Promise<Ack> {
@@ -299,11 +286,6 @@ export class StationClient {
   private onData(data: unknown): void {
     this.armWatchdog();
     if (data instanceof ArrayBuffer) {
-      if (frameKind(data) === FRAME_KIND_AUDIO) {
-        const audio = this.audioWanted ? decodeAudioFrame(data) : null;
-        if (audio) this.events.onAudio(audio);
-        return;
-      }
       if (!this.spectrumWanted) return;
       const frame = decodeSpectrumFrame(data);
       if (frame) this.events.onFrame(frame);
@@ -327,8 +309,6 @@ export class StationClient {
         this.socketSpectrum = this.spectrumWanted;
         this.send({ type: 'subscribe', spectrum: this.spectrumWanted });
       }
-      // A new connection starts without audio. An older station would reject the request.
-      if (this.audioWanted && msg.capabilities.audio) this.send({ type: 'subscribe', audio: true });
     } else if (msg.type === 'ack' || msg.type === 'error') {
       const pending = typeof msg.id === 'number' ? this.pending.get(msg.id) : undefined;
       if (pending && typeof msg.id === 'number') {

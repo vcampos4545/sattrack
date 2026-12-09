@@ -8,9 +8,7 @@ elements fresh, so a slow download never delays a recording.
 Rules while the SDR is shared with people (see PROTOCOL.md, "Automatic
 recording"):
 - Manual tuning: the pass takes over at its start, the center frequency is
-  locked until it ends, then the earlier settings come back. FM listening goes
-  on: its frequency stays if the pass's band holds it, else moves to the
-  center, and may be moved inside the band; it comes back too.
+  locked until it ends, then the earlier settings come back.
 - Manual recording: the pass waits and records whatever is left when the
   manual recording ends, unless ``when_recording`` (or the pass itself) says
   ``take_over``.
@@ -389,8 +387,7 @@ class AutoRecorder:
                 before, applied, status = self.station.start_pass_recording(sat.format, patch, info, lock)
                 if cur.before is None:
                     cur.before = before.to_json()
-                # A retune may carry the FM listening frequency along; it comes back too.
-                cur.applied = {k: applied.to_json()[k] for k in (*patch, "vfo_freq_hz")}
+                cur.applied = {k: applied.to_json()[k] for k in patch}
                 cur.recording = status["name"]
                 cur.recordings.append(status["name"])
                 cur.planned.outcome, cur.planned.reason = "recording", None
@@ -421,19 +418,14 @@ class AutoRecorder:
         now = self.station.settings.to_json()
         patch = {k: cur.before[k] for k, v in cur.applied.items() if now[k] == v and cur.before[k] != v}
         cur.before = None
-        # If the listening filter was widened during the pass, its old frequency may
-        # not fit any more: then it follows the retune instead.
-        for attempt in (patch, {k: v for k, v in patch.items() if k != "vfo_freq_hz"}):
-            if not attempt:
-                return
-            try:
-                self.station.update(attempt, automatic=True)
-                return
-            except SettingsError as exc:
-                log.warning("could not restore %s: %s", sorted(attempt), exc)
-            except Exception:
-                log.exception("could not restore the settings from before the pass")
-                return
+        if not patch:
+            return
+        try:
+            self.station.update(patch, automatic=True)
+        except SettingsError as exc:
+            log.warning("could not restore %s: %s", sorted(patch), exc)
+        except Exception:
+            log.exception("could not restore the settings from before the pass")
 
     def _finish(self, now: float, reason: str | None, *, log_it: bool = True) -> None:
         """The current pass is over. ``log_it`` False: its skip is logged when it ends."""

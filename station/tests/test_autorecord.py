@@ -192,36 +192,6 @@ def test_tuning_is_locked_during_a_pass_and_user_changes_survive_it(rig):
     rig.station.update({"center_freq_hz": 101_000_000})
 
 
-def test_fm_listening_follows_the_retune_and_comes_back(rig):
-    rig.schedule_iss()
-    rig.station.update({"center_freq_hz": 100_000_000, "vfo_freq_hz": 100_300_000})
-    rig.at(AOS)
-    assert rig.station.settings.vfo_freq_hz == FREQ  # outside the pass's band: to its center
-    rig.at(LOS + 6)
-    s = rig.station.settings
-    assert (s.center_freq_hz, s.vfo_freq_hz) == (100_000_000, 100_300_000)
-
-
-def test_fm_listening_moved_during_a_pass_is_not_moved_back(rig):
-    rig.schedule_iss()
-    rig.station.update({"center_freq_hz": 137_900_000, "vfo_freq_hz": 138_000_000})
-    rig.at(AOS)
-    rig.station.update({"vfo_freq_hz": FREQ + 50_000})  # allowed: inside the band being recorded
-    rig.at(LOS + 6)
-    s = rig.station.settings
-    assert (s.center_freq_hz, s.vfo_freq_hz) == (137_900_000, FREQ + 50_000)
-
-
-def test_settings_come_back_even_if_the_listening_filter_no_longer_fits_there(rig):
-    rig.schedule_iss()
-    rig.station.update({"center_freq_hz": 100_000_000, "vfo_freq_hz": 100_500_000})
-    rig.at(AOS)
-    rig.station.update({"demod_mode": "wfm"})
-    rig.at(LOS + 6)
-    s = rig.station.settings
-    assert (s.center_freq_hz, s.sample_rate_hz) == (100_000_000, 1_024_000)
-
-
 def test_stopping_by_hand_skips_the_rest_until_undone(rig):
     rig.schedule_iss()
     rig.at(AOS + 1)

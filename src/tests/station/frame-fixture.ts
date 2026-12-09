@@ -24,44 +24,6 @@ export function encodeFrame(opts: {
   return buf;
 }
 
-/** Build binary audio frames exactly as the Python station encodes them. */
-export function encodeAudioFrame(opts: {
-  pcm?: number[];
-  count?: number;
-  seq?: number;
-  vfoFreqHz?: number;
-  levelDb?: number;
-  sampleRateHz?: number;
-  squelched?: boolean;
-  version?: number;
-}): ArrayBuffer {
-  const pcm = opts.pcm ?? [];
-  const buf = new ArrayBuffer(32 + pcm.length * 2);
-  const v = new DataView(buf);
-  v.setUint8(0, 2);
-  v.setUint8(1, opts.version ?? 1);
-  v.setUint16(2, 32, true);
-  v.setUint32(4, opts.seq ?? 0, true);
-  v.setFloat64(8, opts.vfoFreqHz ?? 137.62e6, true);
-  v.setFloat32(16, opts.levelDb ?? -40, true);
-  v.setUint32(20, opts.sampleRateHz ?? 48_000, true);
-  v.setUint32(24, opts.count ?? pcm.length, true);
-  v.setUint8(28, opts.squelched ? 1 : 0);
-  pcm.forEach((s, i) => v.setInt16(32 + i * 2, s, true));
-  return buf;
-}
-
-export const WIRE_AUDIO_CAPS = {
-  sample_rate_hz: 48000,
-  encoding: 's16le',
-  channels: 1,
-  squelch_range_db: [-120, 0],
-  modes: [
-    { id: 'wfm', label: 'Wideband FM (broadcast)', default_bandwidth_hz: 180000, bandwidth_range_hz: [60000, 220000] },
-    { id: 'nfm', label: 'Narrowband FM', default_bandwidth_hz: 12500, bandwidth_range_hz: [3000, 60000] },
-  ],
-};
-
 export const WIRE_SETTINGS = {
   center_freq_hz: 137_900_000,
   sample_rate_hz: 1_024_000,
@@ -72,10 +34,6 @@ export const WIRE_SETTINGS = {
   fft_size: 2048,
   frame_rate_hz: 15,
   averaging: 4,
-  vfo_freq_hz: 137_620_000,
-  demod_mode: 'nfm',
-  demod_bandwidth_hz: 36_000,
-  squelch_db: null,
 };
 
 export const WIRE_HELLO = {
@@ -98,7 +56,6 @@ export const WIRE_HELLO = {
       { id: 'cu8', extension: '.cu8', bytes_per_sample: 2, label: 'cu8' },
       { id: 'wav', extension: '.wav', bytes_per_sample: 4, label: 'WAV' },
     ],
-    audio: WIRE_AUDIO_CAPS,
   },
   settings: WIRE_SETTINGS,
   device: { connected: true, error: null, name: 'Simulated RTL-SDR', tuner: 'R820T', gains_db: [0, 33.8, 49.6], supports_bias_tee: true, simulated: true },

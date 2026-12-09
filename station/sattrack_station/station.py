@@ -6,12 +6,9 @@ Threads:
   queue, so nothing downstream can make it miss USB transfers.
 - spectrum: at the frame rate, FFTs the newest samples and hands a binary
   frame to ``on_frame``. Skips work while no client wants frames.
-- audio: demodulates the listening frequency and hands binary audio frames to
-  ``on_audio``. Idle while no client listens. It has its own bounded queue: if
-  it falls behind it loses audio, never recorded samples or spectrum.
 - recorder writer: see ``recording.py``.
 
-``on_event``, ``on_frame`` and ``on_audio`` are called from these threads; the server
+``on_event`` and ``on_frame`` are called from these threads; the server
 moves them onto its event loop.
 """
 
@@ -27,7 +24,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .demod import FmDemodulator, encode_audio_frame
 from .recording import Recorder, utc_iso
 from .settings import SettingsError, StationSettings, apply_patch, nearest_gain
 from .sources import DeviceInfo, SdrSource
@@ -79,63 +75,6 @@ class SampleRing:
         return joined[-need:] if joined.nbytes > need else joined, total
 
 
-class AudioQueue:
-    """Raw blocks waiting for the demodulator, each with the settings it was received under.
-
-    ``push`` never blocks. Past ``max_seconds`` of backlog the oldest blocks
-    are discarded and counted, so audio stays close to live.
-    """
-
-    def __init__(self, max_seconds: float = 1.0) -> None:
-        self._max_seconds = max_seconds
-        self._blocks: deque[tuple[np.ndarray, StationSettings]] = deque()
-        self._seconds = 0.0
-        self._cond = threading.Condition()
-        self._enabled = False
-        self.dropped_samples = 0
-
-    @staticmethod
-    def _duration(item: tuple[np.ndarray, StationSettings]) -> float:
-        return item[0].nbytes / 2 / item[1].sample_rate_hz
-
-    @property
-    def enabled(self) -> bool:
-        return self._enabled
-
-    def set_enabled(self, on: bool) -> None:
-        with self._cond:
-            if on and not self._enabled:
-                self.dropped_samples = 0
-            self._enabled = on
-            if not on:
-                self._blocks.clear()
-                self._seconds = 0.0
-            self._cond.notify()
-
-    def push(self, raw: np.ndarray, settings: StationSettings) -> None:
-        with self._cond:
-            if not self._enabled:
-                return
-            item = (raw, settings)
-            self._blocks.append(item)
-            self._seconds += self._duration(item)
-            while self._seconds > self._max_seconds and len(self._blocks) > 1:
-                old = self._blocks.popleft()
-                self._seconds -= self._duration(old)
-                self.dropped_samples += old[0].nbytes // 2
-            self._cond.notify()
-
-    def pop(self, timeout: float) -> tuple[np.ndarray, StationSettings] | None:
-        with self._cond:
-            if not self._blocks:
-                self._cond.wait(timeout)
-            if not self._blocks:
-                return None
-            item = self._blocks.popleft()
-            self._seconds -= self._duration(item)
-            return item
-
-
 class Station:
     def __init__(
         self,
@@ -152,7 +91,6 @@ class Station:
         self._lock = threading.RLock()
         self._closing = threading.Event()
         self._ring = SampleRing()
-        self._audio_queue = AudioQueue()
         self._device: DeviceInfo | None = None
         self._device_error: str | None = "starting"
         self._last_block_mono = 0.0
@@ -160,7 +98,6 @@ class Station:
         self._threads: list[threading.Thread] = []
         self.on_event: Callable[[Event], None] = lambda e: None
         self.on_frame: Callable[[bytes], None] = lambda f: None
-        self.on_audio: Callable[[bytes], None] = lambda f: None
         self.wants_spectrum: Callable[[], bool] = lambda: True
         self.on_recording_stopped: Callable[[dict[str, Any]], None] = lambda status: None
         #: While set, why clients may not retune (an automatic recording is running).
@@ -185,7 +122,6 @@ class Station:
             "time": utc_iso(datetime.now(timezone.utc)),
             "streaming": open_ and time.monotonic() - self._last_block_mono < 1.5,
             "samples_total": self._ring.total_samples,
-            "audio": {"dropped_samples": self._audio_queue.dropped_samples},
             "recording": self.recorder.status(),
             "disk": self.recorder.disk(),
         }
@@ -197,10 +133,6 @@ class Station:
             log.exception("event listener failed")
 
     # --- control -----------------------------------------------------------
-
-    def set_audio_wanted(self, on: bool) -> None:
-        """Demodulate only while a client listens."""
-        self._audio_queue.set_enabled(on)
 
     def update(self, patch: dict[str, Any], *, automatic: bool = False) -> StationSettings:
         """Validate and apply a settings patch. Raises SettingsError or the device's error.
@@ -280,7 +212,7 @@ class Station:
     # --- threads -----------------------------------------------------------
 
     def start(self) -> None:
-        for target, name in ((self._reader, "sdr-reader"), (self._spectrum, "spectrum"), (self._audio, "audio")):
+        for target, name in ((self._reader, "sdr-reader"), (self._spectrum, "spectrum")):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)
@@ -299,8 +231,6 @@ class Station:
         self._last_block_mono = time.monotonic()
         self._ring.push(raw)
         self.recorder.push(raw)
-        # A plain attribute read: the reader must not wait for a retune holding the lock.
-        self._audio_queue.push(raw, self._settings)
 
     def _reader(self) -> None:
         while not self._closing.is_set():
@@ -378,36 +308,3 @@ class Station:
                 self.on_frame(frame)
             except Exception:
                 log.exception("frame listener failed")
-
-    def _audio(self) -> None:
-        seq = 0
-        demod: FmDemodulator | None = None
-        key: tuple | None = None
-        while not self._closing.is_set():
-            item = self._audio_queue.pop(0.25)
-            if item is None:
-                if not self._audio_queue.enabled:
-                    demod = None  # a later listener starts clean
-                continue
-            raw, s = item
-            try:
-                offset = s.vfo_freq_hz - s.center_freq_hz
-                wanted = (s.sample_rate_hz, s.demod_mode, s.demod_bandwidth_hz)
-                if demod is None or key != wanted:
-                    demod, key = FmDemodulator(*wanted, offset), wanted
-                else:
-                    demod.set_offset(offset)
-                audio, level = demod.process(raw)
-                if level is None or len(audio) == 0:
-                    continue
-                gated = demod.squelch(audio, level, s.squelch_db)
-                frame = encode_audio_frame(gated, count=len(audio), seq=seq, freq_hz=s.vfo_freq_hz, level_db=level)
-            except Exception:
-                log.exception("demodulation failed")
-                demod = None
-                continue
-            seq += 1
-            try:
-                self.on_audio(frame)
-            except Exception:
-                log.exception("audio listener failed")

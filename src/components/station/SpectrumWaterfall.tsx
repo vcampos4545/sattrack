@@ -5,7 +5,6 @@ import {
   autoRange,
   buildPalette,
   clampFreq,
-  clampVfo,
   dbTicks,
   dbToY,
   dragCenter,
@@ -53,16 +52,13 @@ interface Hover {
  * waterfall row is kept with the band it covered, so after a retune or resize
  * the history is redrawn where it belongs instead of smearing.
  *
- * Tuning: click to listen at a frequency (Shift+click to center it, or the
- * other way round with the "Click sets" toggle), drag sideways to pan, wheel
- * to step. The listening frequency is the amber marker, as wide as its filter.
+ * Tuning: click to center a frequency, drag sideways to pan, wheel to step.
  */
 export function SpectrumWaterfall({ shownRange }: { shownRange: (r: DbRange) => void }) {
   const settings = useStationStore((s) => s.settings);
   const display = useStationStore((s) => s.display);
   const freqRange = useStationStore((s) => s.capabilities?.freqRangeHz ?? DEFAULT_FREQ_RANGE);
   const recording = useStationStore((s) => s.status?.recording ?? null);
-  const hasAudio = useStationStore((s) => s.capabilities?.audio != null);
   const updateSettings = useStationStore((s) => s.updateSettings);
 
   const specRef = useRef<HTMLCanvasElement>(null);
@@ -276,10 +272,7 @@ export function SpectrumWaterfall({ shownRange }: { shownRange: (r: DbRange) => 
     } else {
       const hz = hzAt(e.clientX);
       if (hz === null) return;
-      const snapped = snapToStep(hz, display.tuneStepHz);
-      if (hasAudio && (display.clickSets === 'listen') !== e.shiftKey) {
-        void updateSettings({ vfoFreqHz: clampVfo(snapped, settings.centerFreqHz, settings.sampleRateHz, settings.demodBandwidthHz) });
-      } else commit(clampFreq(snapped, freqRange));
+      commit(clampFreq(snapToStep(hz, display.tuneStepHz), freqRange));
     }
   };
 
@@ -315,15 +308,6 @@ export function SpectrumWaterfall({ shownRange }: { shownRange: (r: DbRange) => 
   const ticks = view && width > 0 ? frequencyTicks(view, width) : [];
   const centerX = view && settings && width > 0 ? freqToX(settings.centerFreqHz, view, width) : null;
 
-  const vfo =
-    hasAudio && view && settings && width > 0
-      ? {
-          left: freqToX(settings.vfoFreqHz - settings.demodBandwidthHz / 2, view, width),
-          right: freqToX(settings.vfoFreqHz + settings.demodBandwidthHz / 2, view, width),
-          x: freqToX(settings.vfoFreqHz, view, width),
-        }
-      : null;
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
       <div
@@ -338,9 +322,7 @@ export function SpectrumWaterfall({ shownRange }: { shownRange: (r: DbRange) => 
         }}
         onPointerLeave={() => setHover(null)}
         role="application"
-        aria-label={`Spectrum and waterfall. ${
-          hasAudio ? (display.clickSets === 'listen' ? 'Click to listen, Shift+click to center' : 'Click to center, Shift+click to listen') : 'Click to tune'
-        }, drag to pan, scroll to step.`}
+        aria-label="Spectrum and waterfall. Click to tune, drag to pan, scroll to step."
         data-testid="spectrum-waterfall"
       >
         <canvas ref={specRef} className="block h-[38%] min-h-[120px] w-full" />
@@ -355,15 +337,6 @@ export function SpectrumWaterfall({ shownRange }: { shownRange: (r: DbRange) => 
 
         {centerX !== null && (
           <div className="pointer-events-none absolute top-0 bottom-0 w-px bg-accent/40" style={{ left: centerX }} aria-hidden />
-        )}
-        {vfo && settings && (
-          <div className="pointer-events-none absolute inset-y-0" aria-hidden data-testid="vfo-marker" data-hz={settings.vfoFreqHz} style={{ left: vfo.left, width: Math.max(3, vfo.right - vfo.left) }}>
-            <div className="absolute inset-0 border-x border-warn/60 bg-warn/15" />
-            <div className="absolute inset-y-0 w-px bg-warn" style={{ left: vfo.x - vfo.left }} />
-            <span className="absolute top-1 -translate-x-1/2 bg-panel/80 px-1 font-mono text-[9px] whitespace-nowrap text-warn" style={{ left: vfo.x - vfo.left }}>
-              {settings.demodMode.toUpperCase()}
-            </span>
-          </div>
         )}
         {previewCenter !== null && view && width > 0 && (
           <div className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 border border-accent bg-panel/90 px-1.5 py-0.5 font-mono text-[11px] text-accent tabular">
