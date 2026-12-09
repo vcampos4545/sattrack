@@ -34,7 +34,7 @@ export function ElementSetPanel({ record }: { record: SatelliteRecord }) {
   };
 
   return (
-    <div className="col-span-full min-w-0 border-t border-line pt-1.5" data-testid="element-set">
+    <div className="min-w-0" data-testid="element-set">
       <button
         type="button"
         onClick={() => setOpen(!open)}

@@ -160,10 +160,11 @@ range = |r_sat - r_obs|, range rate = (r_sat - r_obs) . v_sat / range
 
 `classifyEpochAge` buckets |simulation time - TLE epoch|: under 3 days is
 `fresh`, under 14 days is `aging`, otherwise `stale`. The selected-object strip
-colors the epoch accordingly. Its collapsible "Element set (TLE)" section shows
-the raw three-line set the catalog kept for the object, its epoch, the CelesTrak
-query it came from and when that was downloaded, read from the already loaded
-catalog (`services/element-set-info.ts`). Records that fail validation or SGP4
+colors the epoch accordingly. Below that, two collapsible sections sit side by
+side: "Orbital elements" lists the SGP4 mean elements at the TLE epoch, and
+"Element set (TLE)" shows the raw three-line set the catalog kept for the
+object, its epoch, the CelesTrak query it came from and when that was
+downloaded, read from the already loaded catalog (`services/element-set-info.ts`). Records that fail validation or SGP4
 initialization are dropped and counted (`CatalogGroupStatus.rejectedCount`),
 never silently fixed. Propagation failures (for example a decayed orbit) return
 `null` / `ok: false` rather than a position.

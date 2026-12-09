@@ -37,12 +37,12 @@ export function OrbitalElementsPanel({ record, timeMs }: { record: SatelliteReco
     ['B*', `${el.bstar.toExponential(4)} 1/R⊕`],
   ];
   return (
-    <div className="mt-1 border-t border-line pt-1">
+    <div className="min-w-0">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="flex w-full items-center gap-1 text-[10px] uppercase tracking-[0.12em] text-faint hover:text-ink"
+        className="flex items-center gap-1 text-[10px] uppercase tracking-[0.12em] text-faint hover:text-ink"
       >
         {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         Orbital elements

@@ -41,6 +41,20 @@ test('loads real orbital data and renders every panel', async ({ page }, testInf
   await info.getByRole('button', { name: 'Element set (TLE)' }).click();
   await expect(info.getByTestId('element-set-text')).toContainText(/^1 25544U .+\n2 25544 /m);
   await expect(info.getByTestId('element-set')).toContainText(/Source\s*CelesTrak GP, group "stations"/);
+  // Its mean orbital elements sit beside it in the same strip.
+  await info.getByRole('button', { name: 'Orbital elements' }).click();
+  await expect(info.getByTestId('orbital-elements')).toContainText(/Incl\s*51\.\d{4}°/);
+  // Shown only once: the globe's selected-object card no longer repeats them.
+  await expect(globe.getByTestId('orbital-elements')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Orbital elements' })).toHaveCount(1);
+  // Both stay inside the strip at phone width.
+  await page.setViewportSize({ width: 390, height: 900 });
+  const strip = await info.boundingBox();
+  for (const id of ['orbital-elements', 'element-set']) {
+    const box = await info.getByTestId(id).boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(strip!.x + strip!.width + 1);
+  }
+  await page.setViewportSize({ width: 1600, height: 1000 });
 
   // Ground track globe, sky plot and pass table, all driven by the selection.
   const groundTrack = panel(page, 'Ground track & footprint');
