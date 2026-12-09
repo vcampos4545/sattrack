@@ -21,20 +21,11 @@ import { DEG_TO_RAD } from '../../core/orbit/constants';
 
 /** Radius of the globe mesh, scene units. */
 export const GLOBE_RADIUS = 1;
-/**
- * Small lifts above the surface to avoid z-fighting with the globe. Other
- * tracked objects sit just under the selected one's layers, so the selection
- * reads on top where they overlap.
- */
+/** Small lifts above the surface to avoid z-fighting with the globe. */
 export const LIFT = {
-  otherFootprintFill: 1.0015,
   footprintFill: 1.002,
-  otherFootprintLine: 1.0025,
   footprintLine: 1.003,
-  otherTrack: 1.0035,
   track: 1.004,
-  otherMarkerHalo: 1.0052,
-  otherMarker: 1.0055,
   marker: 1.006,
 } as const;
 
@@ -72,9 +63,6 @@ export const GT_COLORS = {
   observer: '#d5deeb',
   observerVisible: '#3ecf8e',
   subPoint: '#ffffff',
-  label: '#d5deeb',
-  /** Dark outline behind other objects' markers and labels. */
-  halo: '#05080f',
   /** Color the track fades toward (roughly the globe's ocean tone). */
   fade: '#0c1628',
 } as const;

@@ -7,10 +7,10 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { updateLinePositions } from './line-buffers';
 import { geoToVector, GT_COLORS, LIFT } from './scene-geometry';
-import { SELECTED_FOOTPRINT, type TrackModel } from './track-model';
+import { FOOTPRINT, type TrackModel } from './track-model';
 
 /** Boundary points per footprint (the model's detail for the selected object). */
-const BOUNDARY_POINTS = SELECTED_FOOTPRINT.points;
+const BOUNDARY_POINTS = FOOTPRINT.points;
 /** Concentric rings in the translucent fill, so large footprints follow the curved surface. */
 const FILL_RINGS = 12;
 

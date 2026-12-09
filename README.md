@@ -339,34 +339,22 @@ globe (`components/ground-track/`). It shows:
 Ground track and footprint are different things: the track is where the
 satellite is over time, the footprint is who can see it right now.
 
-Tracked objects. Normally the globe shows only the selected object. With the
-"Tracked only" filter on, it also draws every visible Tracked-list object (up
-to 64): sub-satellite point with its name, ground track and footprint, each in
-its category color. The selected object keeps the colors above, is drawn on
-top and drives the readout. Click a marker to select that object. Names and
-click targets follow the markers on the side of the globe facing the camera.
+The globe shows only the selected object, also with "Tracked only" on.
+Selecting another object switches the track and footprint to it; with nothing
+selected the globe is empty.
 
 View. Drag to rotate, scroll to zoom. "Follow" keeps the camera over the
 selected sub-point, easing toward it when the selection changes; dragging the
 globe turns it off.
 
-Update rates (`track-model.ts`). Each frame propagates every drawn object
+Update rates (`track-model.ts`). Each frame propagates the selected object
 once (SGP4), before anything draws. Track samples are regenerated only when
 simulation time leaves the current window (the window widens with the
 playback rate); the past/future color split is recomputed when time crosses a
-sample. Footprints are recomputed when an object has moved more than 5 km
-(selected, 128 boundary points) or 25 km (others, 64 points), or the mask
-changes. Non-selected objects share a per-frame budget of footprint and track
-rebuilds, so a long Tracked list or fast playback cannot stall a frame. The
-text readout refreshes at 2 Hz.
-
-Drawing (`tracked-layers.tsx` for the other objects). The selected object has
-its own track line, footprint and marker. All the other objects share one
-draw call per layer: one merged line for their tracks, one merged outline and
-one merged fill for their footprints, and instanced markers. Only the part of
-a merged buffer that changed is written and uploaded. Colors and footprint
-outlines that change every frame in fast playback are written into the
-existing GPU buffers (`line-buffers.ts`).
+sample. The footprint (128 boundary points) is recomputed when the object has
+moved more than 5 km or the mask changes. The text readout refreshes at 2 Hz.
+Colors and footprint outlines that change every frame in fast playback are
+written into the existing GPU buffers (`line-buffers.ts`).
 
 `splitAtAntimeridian` splits a track into runs that do not jump across
 +/-180 degrees, with interpolated crossing points, for any 2D map consumer.
@@ -744,8 +732,7 @@ the production build in Chromium with software WebGL and check that:
 - without WebGL, both 3D views explain why and the other panels still work.
 - the Tracked-list pass timeline has a row per tracked object, pass blocks
   with a hover tooltip, selects a pass on click, scrolls sideways on a narrow
-  screen, and goes away when "Tracked only" is turned off; the ground-track
-  globe draws the whole list while it is on.
+  screen, and goes away when "Tracked only" is turned off.
 - the Station view against the real station service with its simulated SDR
   (started on a free port by the test): connect, spectrum frames drawn,
   preset, typed and click tuning, a cu8 recording listed with its download

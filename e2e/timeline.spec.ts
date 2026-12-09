@@ -1,8 +1,7 @@
 /**
  * Pass timeline of the Tracked list in a real browser with real CelesTrak
  * data: one row per tracked object, pass blocks with a hover tooltip, and a
- * click that selects the satellite and pass like a schedule row. The
- * ground-track globe draws the whole list while "Tracked only" is on.
+ * click that selects the satellite and pass like a schedule row.
  */
 import { expect, test } from '@playwright/test';
 import { useCachedCelestrak } from './celestrak-cache';
@@ -64,14 +63,8 @@ test('shows one row per tracked object with clickable pass blocks', async ({ pag
   await timeline.screenshot({ path: testInfo.outputPath('pass-timeline-narrow.png') });
   await page.setViewportSize({ width: 1600, height: 1000 });
 
-  // With "Tracked only" on, the ground-track globe draws every tracked object.
-  const groundTrack = panel(page, 'Ground track & footprint');
-  await expect(groundTrack.locator('canvas')).toBeVisible();
-  await expect(groundTrack).toContainText('Tracked (click to select)');
-
-  // Turning "Tracked only" off removes the timeline and the other objects.
+  // Turning "Tracked only" off removes the timeline.
   await panel(page, 'Upcoming passes').getByTestId('tracked-only-toggle').click();
   await expect(panel(page, 'Pass timeline')).toHaveCount(0);
-  await expect(groundTrack).not.toContainText('Tracked (click to select)');
   expect(errors).toEqual([]);
 });

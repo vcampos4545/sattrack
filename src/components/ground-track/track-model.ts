@@ -1,12 +1,8 @@
 /**
- * Per-frame state of every satellite drawn on the ground-track globe, kept
- * outside React (no re-render per frame). The globe's scene calls
- * `updateTrackModel` once per animation frame, before anything draws from it.
- *
- * Normally only the selected satellite is shown. With the "Tracked only"
- * filter on, every visible Tracked-list object is shown too; the selected one
- * always gets its work done first, and the others share a per-frame budget so
- * a long Tracked list or fast playback cannot stall a frame.
+ * Per-frame state of the satellite drawn on the ground-track globe (the
+ * selected object), kept outside React (no re-render per frame). The globe's
+ * scene calls `updateTrackModel` once per animation frame, before anything
+ * draws from it.
  */
 import { computeFootprint, observerFootprintVisibility, type Footprint } from '../../core/orbit/footprint';
 import { computeGroundTrack, groundTrackWindow, type GroundTrackPoint } from '../../core/orbit/ground-track';
@@ -18,17 +14,11 @@ import type { SatelliteRecord } from '../../types/satellite';
 
 /** Historical track length, orbital periods. */
 export const PAST_REVS = 0.5;
-/** Most objects drawn at once with the "Tracked only" filter on (plus the selection, if not among them). */
-export const MAX_TRACKED_SATELLITES = 64;
 /** Longest interval between track regenerations, ms. */
 const MAX_REGEN_MS = 2 * 3_600_000;
 
-/** Footprint detail and refresh distance: full for the selected object, lighter for the rest. */
-export const SELECTED_FOOTPRINT = { points: 128, moveKm: 5 } as const;
-export const OTHER_FOOTPRINT = { points: 64, moveKm: 25 } as const;
-/** Work allowed per frame for non-selected objects. */
-const OTHER_FOOTPRINTS_PER_FRAME = 6;
-const OTHER_TRACKS_PER_FRAME = 3;
+/** Footprint detail and the distance the satellite moves before it is recomputed. */
+export const FOOTPRINT = { points: 128, moveKm: 5 } as const;
 
 export interface GroundTrackSamples {
   points: GroundTrackPoint[];
@@ -47,43 +37,35 @@ export interface TrackedSatellite {
   state: SatelliteState | null;
   footprint: Footprint | null;
   /** Where the satellite was, and the mask, when `footprint` was computed. */
-  footprintBasis: { x: number; y: number; z: number; minElevationDeg: number; points: number } | null;
+  footprintBasis: { x: number; y: number; z: number; minElevationDeg: number } | null;
   /** The observer sees the object at or above the footprint mask. */
   observerInside: boolean;
   track: GroundTrackSamples | null;
 }
 
 export interface TrackModel {
-  satellites: TrackedSatellite[];
-  /** The selected object's entry after the last update, or null (none selected, or not drawn). */
+  /** The selected object's entry, or null when nothing is selected. */
   selected: TrackedSatellite | null;
-  /** Records the list was built from (reference), to detect changes cheaply. */
-  source: readonly SatelliteRecord[] | null;
-  /** Round-robin cursor for the shared budget. */
-  cursor: number;
 }
 
 export function createTrackModel(): TrackModel {
-  return { satellites: [], selected: null, source: null, cursor: 0 };
+  return { selected: null };
 }
 
-/** Rebuilds the satellite list when the records change, keeping work already done for unchanged ones. */
-export function syncTrackedSatellites(model: TrackModel, records: readonly SatelliteRecord[]): void {
-  if (model.source === records) return;
-  const previous = new Map(model.satellites.map((s) => [s.record.noradId, s]));
-  model.satellites = records.map((record) => {
-    const old = previous.get(record.noradId);
-    if (old && old.record === record) return old;
-    let satrec: SatRec | null = null;
-    try {
-      satrec = satrecFor(record.tle);
-    } catch {
-      // Shown as an error by the readout when selected; otherwise just not drawn.
-    }
-    return { record, satrec, state: null, footprint: null, footprintBasis: null, observerInside: false, track: null };
-  });
-  model.source = records;
-  model.cursor = 0;
+/** Points the model at `record` (the selection), keeping work already done when it has not changed. */
+export function syncSelectedSatellite(model: TrackModel, record: SatelliteRecord | null): void {
+  if (model.selected?.record === record) return;
+  if (!record) {
+    model.selected = null;
+    return;
+  }
+  let satrec: SatRec | null = null;
+  try {
+    satrec = satrecFor(record.tle);
+  } catch {
+    // The readout shows the propagation error; nothing is drawn.
+  }
+  model.selected = { record, satrec, state: null, footprint: null, footprintBasis: null, observerInside: false, track: null };
 }
 
 export interface TrackUpdateInput {
@@ -93,63 +75,32 @@ export interface TrackUpdateInput {
   observer: ObserverLocation;
   minElevationDeg: number;
   aheadRevs: number;
-  selectedId: number | null;
 }
 
-/** Propagates every satellite to `nowMs` and refreshes footprints and tracks within budget. */
-export function updateTrackedSatellites(model: TrackModel, input: TrackUpdateInput): void {
-  const { nowMs, observer, minElevationDeg, selectedId } = input;
-  let footprintBudget = OTHER_FOOTPRINTS_PER_FRAME;
-  let trackBudget = OTHER_TRACKS_PER_FRAME;
-  const sats = model.satellites;
-  const n = sats.length;
-  model.selected = sats.find((s) => s.record.noradId === selectedId) ?? null;
-  // Start the shared budget where the last frame left off, so every object gets its turn.
-  const start = n > 0 ? model.cursor % n : 0;
-  let lastServed = -1;
-  for (let j = 0; j < n; j++) {
-    const idx = (start + j) % n;
-    const sat = sats[idx]!;
-    const selected = sat.record.noradId === selectedId;
-    if (!sat.satrec) continue;
-    const state = computeSatelliteState(sat.satrec, nowMs);
-    sat.state = state;
-    if (!state) {
-      sat.footprint = null;
-      sat.footprintBasis = null;
-      sat.observerInside = false;
-      continue;
-    }
-
-    const p = state.ecef.positionKm;
-    const fpCfg = selected ? SELECTED_FOOTPRINT : OTHER_FOOTPRINT;
-    const b = sat.footprintBasis;
-    const stale =
-      !b ||
-      b.minElevationDeg !== minElevationDeg ||
-      b.points !== fpCfg.points ||
-      Math.hypot(p.x - b.x, p.y - b.y, p.z - b.z) > fpCfg.moveKm;
-    if (stale && (selected || footprintBudget > 0)) {
-      if (!selected) {
-        footprintBudget--;
-        lastServed = idx;
-      }
-      const fp = computeFootprint(p, minElevationDeg, fpCfg.points);
-      sat.footprint = fp;
-      sat.footprintBasis = { x: p.x, y: p.y, z: p.z, minElevationDeg, points: fpCfg.points };
-    }
-    // One look-angle evaluation, so it is exact every frame.
-    sat.observerInside = observerFootprintVisibility(p, observer, minElevationDeg).inside;
-
-    if (trackStale(sat, input) && (selected || trackBudget > 0)) {
-      if (!selected) {
-        trackBudget--;
-        lastServed = idx;
-      }
-      sat.track = buildTrack(sat.satrec, sat.record.tle.periodMin, input);
-    }
+/** Propagates the selected satellite to `nowMs` and refreshes its footprint and track when stale. */
+export function updateTrackModel(model: TrackModel, input: TrackUpdateInput): void {
+  const sat = model.selected;
+  if (!sat?.satrec) return;
+  const { nowMs, observer, minElevationDeg } = input;
+  const state = computeSatelliteState(sat.satrec, nowMs);
+  sat.state = state;
+  if (!state) {
+    sat.footprint = null;
+    sat.footprintBasis = null;
+    sat.observerInside = false;
+    return;
   }
-  if (lastServed >= 0) model.cursor = lastServed + 1;
+
+  const p = state.ecef.positionKm;
+  const b = sat.footprintBasis;
+  if (!b || b.minElevationDeg !== minElevationDeg || Math.hypot(p.x - b.x, p.y - b.y, p.z - b.z) > FOOTPRINT.moveKm) {
+    sat.footprint = computeFootprint(p, minElevationDeg, FOOTPRINT.points);
+    sat.footprintBasis = { x: p.x, y: p.y, z: p.z, minElevationDeg };
+  }
+  // One look-angle evaluation, so it is exact every frame.
+  sat.observerInside = observerFootprintVisibility(p, observer, minElevationDeg).inside;
+
+  if (trackStale(sat, input)) sat.track = buildTrack(sat.satrec, sat.record.tle.periodMin, input);
 }
 
 function trackParams(periodMin: number, input: TrackUpdateInput) {

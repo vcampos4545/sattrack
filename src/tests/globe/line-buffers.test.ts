@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import type { InterleavedBufferAttribute } from 'three';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import { commitSegments, lineCapacity, segmentBuffers, updateLineColors, updateLinePositions } from '../../components/ground-track/line-buffers';
+import { lineCapacity, updateLineColors, updateLinePositions } from '../../components/ground-track/line-buffers';
 
 const poly = (n: number, k: number) => Float32Array.from({ length: n * 3 }, (_, i) => i * k);
 const buf = (g: LineSegmentsGeometry, name: string) => (g.getAttribute(name) as InterleavedBufferAttribute).data;
@@ -98,40 +98,5 @@ describe('LineGeometry in-place updates', () => {
     updateLinePositions(g, poly(102, 1));
     expect(buf(g, 'instanceStart')).toBe(posBuf);
     expect(g.instanceCount).toBe(101);
-  });
-});
-
-describe('merged segment buffers', () => {
-  it('reuses the buffers while they are large enough and uploads only the changed range', () => {
-    const g = new LineSegmentsGeometry();
-    const a = segmentBuffers(g, 10);
-    expect(a.capacity).toBeGreaterThanOrEqual(10);
-    a.positions.fill(1, 0, 10 * 6);
-    commitSegments(g, 10, [0, 10], [0, 10]);
-    expect(g.instanceCount).toBe(10);
-
-    const posBuf = buf(g, 'instanceStart');
-    posBuf.clearUpdateRanges();
-    const b = segmentBuffers(g, 8);
-    expect(b.positions).toBe(a.positions);
-    expect(buf(g, 'instanceStart')).toBe(posBuf);
-    commitSegments(g, 8, [2, 4], null);
-    expect(g.instanceCount).toBe(8);
-    expect(posBuf.updateRanges).toEqual([{ start: 12, count: 12 }]);
-    expect(buf(g, 'instanceColorStart').updateRanges).toEqual([{ start: 0, count: 60 }]);
-  });
-
-  it('draws every segment after growing past the first-drawn capacity', () => {
-    const g = new LineSegmentsGeometry();
-    const renderer = fakeRenderer(g);
-    segmentBuffers(g, 10);
-    commitSegments(g, 10, [0, 10], [0, 10]);
-    expect(renderer.draw()).toBe(10);
-
-    const grown = segmentBuffers(g, 100);
-    expect(grown.capacity).toBeGreaterThanOrEqual(100);
-    expect(buf(g, 'instanceColorStart').count).toBe(grown.capacity);
-    commitSegments(g, 100, [0, 100], [0, 100]);
-    expect(renderer.draw()).toBe(100);
   });
 });
