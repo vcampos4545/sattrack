@@ -111,6 +111,28 @@ describe('satellite catalog service', () => {
     expect(result.extraStatus).toEqual([{ noradId: 5, source: 'network', fetchedAtMs: expect.any(Number), error: null }]);
   });
 
+  it('records which source the kept (newest) element set came from', async () => {
+    const ISS_NEWER = [
+      'ISS (ZARYA)',
+      '1 25544U 98067A   19157.50900463  .00003075  00000-0  59442-4 0  9993',
+      '2 25544  51.6433  59.2583 0008217  16.4489 347.6017 15.51174618173442',
+    ].join('\n');
+    const { catalog } = setup({
+      fetchImpl: async (input) => okResponse(String(input).includes('GROUP=amateur') ? ISS_NEWER : `${ISS}\n${VANGUARD}`),
+    });
+    const result = await catalog.load({ groups: ['stations', 'amateur'], maxAgeMs: HOUR });
+    const iss = result.satellites.find((s) => s.noradId === 25544);
+    expect(iss?.tleSourceGroup).toBe('amateur');
+    expect(iss?.tle.line1).toContain('19157.50900463');
+    expect(result.satellites.find((s) => s.noradId === 5)?.tleSourceGroup).toBe('stations');
+  });
+
+  it('marks element sets from individual NORAD id downloads with a null source group', async () => {
+    const { catalog } = setup({ fetchImpl: async () => okResponse(VANGUARD) });
+    const result = await catalog.load({ groups: [], extraNoradIds: [5], maxAgeMs: HOUR });
+    expect(result.satellites[0]?.tleSourceGroup).toBeNull();
+  });
+
   it('shares one download between concurrent loads of the same group', async () => {
     const { catalog, fetchImpl } = setup();
     const [a, b] = await Promise.all([

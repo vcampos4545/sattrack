@@ -204,26 +204,33 @@ export function createSatelliteCatalog(deps: SatelliteCatalogDeps): SatelliteCat
       ]);
 
       // Merge by NORAD id. When sources disagree, keep the newest epoch.
-      const merged = new Map<number, { tle: TleRecord; groups: Set<CatalogGroupId> }>();
+      const merged = new Map<
+        number,
+        { tle: TleRecord; source: CatalogGroupId | null; groups: Set<CatalogGroupId> }
+      >();
       const add = (tle: TleRecord, group: CatalogGroupId | null) => {
         const existing = merged.get(tle.noradId);
         if (!existing) {
-          merged.set(tle.noradId, { tle, groups: new Set(group ? [group] : []) });
+          merged.set(tle.noradId, { tle, source: group, groups: new Set(group ? [group] : []) });
           return;
         }
         if (group) existing.groups.add(group);
-        if (tle.epochMs > existing.tle.epochMs) existing.tle = tle;
+        if (tle.epochMs > existing.tle.epochMs) {
+          existing.tle = tle;
+          existing.source = group;
+        }
       };
       groupResults.forEach((r, i) => r.records.forEach((tle) => add(tle, groupIds[i]!)));
       extraResults.forEach((r) => r.records.forEach((tle) => add(tle, null)));
 
       const satellites: SatelliteRecord[] = [...merged.values()]
-        .map(({ tle, groups }) => ({
+        .map(({ tle, source, groups }) => ({
           noradId: tle.noradId,
           name: tle.name,
           category: pickCategory(tle.noradId, groups),
           groups: [...groups],
           tle,
+          tleSourceGroup: source,
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
 

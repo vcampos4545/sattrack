@@ -3,6 +3,7 @@ import { useSelectedSatellite } from '../../hooks/use-selected-satellite';
 import { CATEGORY_LABELS } from '../../types/satellite';
 import { CATEGORY_COLORS } from '../../utils/category-colors';
 import { formatLatitude, formatLongitude, formatNumber, formatUtc } from '../../utils/format';
+import { ElementSetPanel } from './ElementSetPanel';
 import { TrackButton } from './TrackButton';
 
 const FRESHNESS_CLASS = { fresh: 'text-ok', aging: 'text-warn', stale: 'text-danger' } as const;
@@ -31,7 +32,8 @@ function epochWarning(ageDays: number, freshness: 'aging' | 'stale'): string {
 
 /**
  * Selected-object strip: identity, live propagated state at simulation time
- * and element-set metadata (inclination, period, epoch age).
+ * and element-set metadata (inclination, period, epoch age), plus the raw
+ * downloaded element set on demand.
  */
 export function SatelliteInfo() {
   const { record, state, error, timeMs } = useSelectedSatellite(1);
@@ -86,6 +88,7 @@ export function SatelliteInfo() {
         </p>
       )}
       {error && <p className="col-span-full text-[12px] text-danger">{error}</p>}
+      <ElementSetPanel record={record} />
     </section>
   );
 }
