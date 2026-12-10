@@ -1,5 +1,5 @@
 import { AudioWaveform, SlidersHorizontal, X } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { useStationStore } from '../../stores/station-store';
 import { ErrorBoundary } from '../layout/ErrorBoundary';
 import { Panel } from '../layout/Panel';
@@ -69,25 +69,48 @@ function CommandError() {
   );
 }
 
+const REPO_URL = 'https://github.com/vcampos4545/sattrack';
+const STATION_DOCS_URL = `${REPO_URL}/blob/main/station/README.md`;
+
+function DocLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className="text-accent underline-offset-2 hover:underline">
+      {children}
+    </a>
+  );
+}
+
 function SetupHelp() {
   return (
     <div className="flex flex-1 items-start justify-center bg-panel p-8">
       <div className="max-w-xl space-y-3 text-[13px] leading-relaxed text-muted">
         <h2 className="text-[11px] font-medium uppercase tracking-[0.12em] text-ink">Ground station receiver</h2>
         <p>
-          Connect to the station service on the Raspberry Pi that holds the RTL-SDR. It computes the spectrum and records raw IQ
-          to the Pi's own disk; this page controls it and shows the live spectrum. The rest of SatTrack works without it.
+          This view controls a satellite ground station: an RTL-SDR radio on a Raspberry Pi running SatTrack's station service.
+          Once connected you can watch the live spectrum and waterfall, tune the receiver, record satellite passes by hand or on a
+          schedule, and decode recorded passes into images on the Pi.
         </p>
         <p>
-          Enter the Pi's host name or IP above (port 8765 by default). To try it without hardware, run the simulator on this
-          computer and connect to <span className="font-mono text-ink">localhost</span>:
+          It needs your own hardware running the station service. No station is connected by default, and the rest of SatTrack
+          (globe, passes, ground track) works without one.
+        </p>
+        <p>
+          <span className="text-ink">Have a station running?</span> Enter its host name or IP address above (port 8765 by
+          default), add the token if you set one, and click Connect.
+        </p>
+        <p>
+          <span className="text-ink">Want to set one up?</span> The{' '}
+          <DocLink href={STATION_DOCS_URL}>station setup guide</DocLink> covers installing it on the Pi, the SDR driver and starting it on boot.
+          To try it without hardware, run the simulator from a clone of the{' '}
+          <DocLink href={REPO_URL}>GitHub repository</DocLink> and connect to{' '}
+          <span className="font-mono text-ink">localhost</span>:
         </p>
         <pre className="overflow-x-auto border border-line bg-base px-3 py-2 font-mono text-[12px] text-ink">
           cd station{'\n'}python3 -m venv .venv && .venv/bin/pip install -e .{'\n'}.venv/bin/python -m sattrack_station --simulate
         </pre>
         <p>
-          Setup on the Pi, the systemd unit and the protocol are in <span className="font-mono">station/README.md</span>. The
-          station is meant for a trusted home network.
+          The station speaks plain WebSocket (ws://) and is meant for a trusted home network. Browsers only allow that from a page
+          served over http://, such as a local copy of SatTrack started with npm run dev.
         </p>
       </div>
     </div>
