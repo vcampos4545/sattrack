@@ -8,13 +8,14 @@ const ISS_TLE = parseTlePair(
   '1 25544U 98067A   19156.50900463  .00003075  00000-0  59442-4 0  9992',
   '2 25544  51.6433  59.2583 0008217  16.4489 347.6017 15.51174618173442',
 );
-const sat: SatelliteRecord = { noradId: 25544, name: 'ISS (ZARYA)', category: 'iss', groups: ['stations'], tle: ISS_TLE, tleSourceGroup: 'stations' };
+const sat: SatelliteRecord = { noradId: 25544, name: 'ISS (ZARYA)', category: 'iss', groups: ['stations'], primaryGroup: 'stations', filterLeaves: ['stations'], tle: ISS_TLE, tleSourceGroup: 'stations' };
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const epoch = ISS_TLE.epochMs;
 
 const group = (patch: Partial<CatalogGroupStatus> = {}): CatalogGroupStatus => ({
-  groupId: 'stations',
+  groupId: 'active',
+  role: 'elements',
   source: 'network',
   fetchedAtMs: epoch + HOUR,
   recordCount: 1,
@@ -59,7 +60,17 @@ describe('summarizeCatalogHealth', () => {
     expect(h.level).toBe('warn');
     expect(h.servingCacheAfterError).toBe(true);
     expect(h.dataAgeMs).toBe(30 * HOUR);
-    expect(h.failedSources).toEqual([{ label: 'group stations', error: 'CelesTrak unreachable: fetch failed', source: 'cache' }]);
+    expect(h.failedSources).toEqual([{ label: 'group active', error: 'CelesTrak unreachable: fetch failed', source: 'cache' }]);
+  });
+
+  it('measures data age from element sources, not the daily group lists', () => {
+    const h = summarizeCatalogHealth(
+      input({
+        groupStatus: [group(), group({ groupId: 'stations', role: 'membership', fetchedAtMs: epoch - 20 * HOUR })],
+      }),
+    );
+    expect(h.oldestFetchMs).toBe(epoch + HOUR);
+    expect(h.dataAgeMs).toBe(2 * HOUR);
   });
 
   it('is an error with an offline-specific message when nothing could be loaded', () => {
@@ -73,6 +84,9 @@ describe('summarizeCatalogHealth', () => {
       'No orbital data loaded: CelesTrak unreachable: Failed to fetch. Nothing is cached yet to fall back on.',
     );
     expect(summarizeCatalogHealth({ ...base, groupStatus: [] }).headline).toBe('No satellite data available');
+    // The element-source error names the cause, not a group list skipped because of it.
+    const skipped = group({ groupId: 'last-30-days', role: 'membership', source: 'none', error: 'not downloaded: CelesTrak unreachable', fetchedAtMs: null, recordCount: 0 });
+    expect(summarizeCatalogHealth({ ...base, groupStatus: [skipped, ...base.groupStatus] }).headline).toMatch(/^No orbital data loaded: CelesTrak unreachable: Failed/);
     const offline = summarizeCatalogHealth({ ...base, browserOnline: false });
     expect(offline.level).toBe('error');
     expect(offline.headline).toMatch(/Offline and no cached/);

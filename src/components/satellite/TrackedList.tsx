@@ -1,8 +1,7 @@
 import { Star, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useSatelliteStore } from '../../stores/satellite-store';
-import { CATEGORY_LABELS } from '../../types/satellite';
-import { CATEGORY_COLORS } from '../../utils/category-colors';
+import { CATEGORY_COLORS, recordGroupLabel } from '../../utils/category-colors';
 import { useGlobeViewStore } from '../globe/globe-view-store';
 
 /**
@@ -122,7 +121,7 @@ function TrackedListPanel({ onClose }: { onClose: () => void }) {
                 <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{r?.name ?? `NORAD ${id}`}</span>
                 <span className="font-mono text-[11px] text-muted tabular">{id}</span>
                 <span className="hidden w-20 truncate text-[10px] text-faint sm:inline">
-                  {r ? CATEGORY_LABELS[r.category] : loading ? 'loading…' : 'not loaded'}
+                  {r ? recordGroupLabel(r) : loading ? 'loading…' : 'not loaded'}
                 </span>
                 <button
                   type="button"

@@ -14,6 +14,8 @@ const record = (over: Partial<SatelliteRecord> = {}): SatelliteRecord => ({
   name: 'ISS (ZARYA)',
   category: 'iss',
   groups: ['stations'],
+  primaryGroup: 'stations',
+  filterLeaves: ['stations'],
   tle: TLE,
   tleSourceGroup: 'stations',
   ...over,
@@ -21,6 +23,7 @@ const record = (over: Partial<SatelliteRecord> = {}): SatelliteRecord => ({
 
 const group = (over: Partial<CatalogGroupStatus> = {}): CatalogGroupStatus => ({
   groupId: 'stations',
+  role: 'membership',
   source: 'cache',
   fetchedAtMs: FETCHED,
   recordCount: 1,
@@ -35,7 +38,7 @@ describe('describeElementSet', () => {
     expect(info).toEqual({
       text: `ISS (ZARYA)\n${L1}\n${L2}`,
       epochMs: TLE.epochMs,
-      sourceLabel: 'CelesTrak GP, group "stations"',
+      sourceLabel: 'CelesTrak GP, group "Space Stations" (OMM CSV)',
       url: groupUrl('stations'),
       fetchedAtMs: FETCHED,
       servedFrom: 'cache',
@@ -50,7 +53,7 @@ describe('describeElementSet', () => {
       [{ noradId: 25544, source: 'cache', fetchedAtMs: FETCHED - 5, error: 'CelesTrak unreachable' }],
     );
     expect(info).toMatchObject({
-      sourceLabel: 'CelesTrak GP, NORAD 25544',
+      sourceLabel: 'CelesTrak GP, NORAD 25544 (OMM CSV)',
       url: catalogNumberUrl(25544),
       fetchedAtMs: FETCHED - 5,
       refreshError: 'CelesTrak unreachable',

@@ -6,8 +6,7 @@ import { useSimTimeMs } from '../../hooks/use-sim-time';
 import { useObserverStore } from '../../stores/observer-store';
 import { useSatelliteStore } from '../../stores/satellite-store';
 import { useSettingsStore } from '../../stores/settings-store';
-import { CATEGORY_LABELS } from '../../types/satellite';
-import { CATEGORY_COLORS } from '../../utils/category-colors';
+import { CATEGORY_COLORS, recordGroupLabel } from '../../utils/category-colors';
 import { formatNumber } from '../../utils/format';
 import { Panel } from '../layout/Panel';
 import { WebGLGuard } from '../layout/WebGLGuard';
@@ -100,7 +99,7 @@ function SelectedOverlay() {
     <div className="absolute top-2 left-2 max-h-[calc(100%-4rem)] w-64 overflow-y-auto border border-line-strong bg-panel/85 px-3 py-2 backdrop-blur">
       <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.12em] text-faint">
         <span className="inline-block size-2" style={{ background: CATEGORY_COLORS[record.category] }} />
-        {CATEGORY_LABELS[record.category]} · {record.noradId}
+        {recordGroupLabel(record)} · {record.noradId}
         <button type="button" onClick={() => select(null)} aria-label="Clear selection" className="ml-auto text-muted hover:text-ink">
           <X className="size-3.5" />
         </button>
@@ -193,7 +192,7 @@ function HoverLabel({ labels }: { labels: GlobeLabels }) {
           <div className="font-mono text-[12px] text-ink">{record.name}</div>
           <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted tabular">
             <span className="inline-block size-1.5" style={{ background: CATEGORY_COLORS[record.category] }} />
-            NORAD {record.noradId} · {CATEGORY_LABELS[record.category]}
+            NORAD {record.noradId} · {recordGroupLabel(record)}
           </div>
         </div>
       )}

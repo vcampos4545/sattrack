@@ -1,8 +1,8 @@
 import { CloudDownload, Eye, EyeOff, Loader2, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { useSatelliteStore } from '../../stores/satellite-store';
-import { CATEGORY_LABELS, type SatelliteRecord } from '../../types/satellite';
-import { CATEGORY_COLORS } from '../../utils/category-colors';
+import { passesGroupFilter, useSatelliteStore } from '../../stores/satellite-store';
+import type { SatelliteRecord } from '../../types/satellite';
+import { CATEGORY_COLORS, recordGroupLabel } from '../../utils/category-colors';
 import { parseNoradQuery, searchSatellites } from '../../utils/satellite-search';
 import { useGlobeViewStore } from '../globe/globe-view-store';
 import { TrackButton } from './TrackButton';
@@ -11,7 +11,7 @@ import { TrackButton } from './TrackButton';
  * Header search: find objects by name, NORAD catalog number or international
  * designator in the loaded catalog, select them, add them to or remove them
  * from the Tracked list (star), or remove them from the catalog. A NORAD
- * number that is not in any enabled group can be downloaded individually
+ * number that is not in any downloaded group can be downloaded individually
  * from CelesTrak (`addNoradId`). Press "/" to focus.
  */
 export function SatelliteSearch() {
@@ -20,18 +20,30 @@ export function SatelliteSearch() {
   const extraStatus = useSatelliteStore((s) => s.extraStatus);
   const byId = useSatelliteStore((s) => s.byId);
   const loadState = useSatelliteStore((s) => s.loadState);
-  const { select, addNoradId, removeObject, setCategoryVisible } = useSatelliteStore.getState();
+  const hiddenLeaves = useSatelliteStore((s) => s.hiddenLeaves);
+  const { select, addNoradId, removeObject, setLeavesVisible } = useSatelliteStore.getState();
 
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   /** NORAD id requested by number; selected as soon as its download lands. */
   const [pendingId, setPendingId] = useState<number | null>(null);
+  /** Also list objects whose groups are all hidden by the group filter. */
+  const [includeHidden, setIncludeHidden] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
   const removed = useMemo(() => new Set(removedIds), [removedIds]);
-  const hits = useMemo(() => searchSatellites(satellites, query, 40), [satellites, query]);
+  // The group filter decides what is searchable, like what is drawn. Matches
+  // in hidden groups are counted and can be listed on request.
+  const { hits, hiddenMatches } = useMemo(() => {
+    const hidden = new Set(hiddenLeaves);
+    const all = searchSatellites(satellites, query, hidden.size && !includeHidden ? 1000 : 40);
+    if (!hidden.size || includeHidden) return { hits: all, hiddenMatches: '' };
+    const shown = all.filter((h) => passesGroupFilter(h.record, hidden));
+    const n = all.length - shown.length;
+    return { hits: shown.slice(0, 40), hiddenMatches: n === 0 ? '' : all.length === 1000 ? `${n}+` : String(n) };
+  }, [satellites, query, hiddenLeaves, includeHidden]);
   const queryId = parseNoradQuery(query);
   const offerDownload = queryId !== null && !byId.has(queryId);
 
@@ -64,11 +76,14 @@ export function SatelliteSearch() {
     };
   }, []);
 
-  /** Select an object (restoring it and un-hiding its category if needed) and turn the globe to it. */
+  /** Select an object (restoring it and un-hiding its group if needed) and turn the globe to it. */
   function activate(record: SatelliteRecord) {
     const s = useSatelliteStore.getState();
     if (s.removedIds.includes(record.noradId)) addNoradId(record.noradId);
-    if (!s.categoryFilter[record.category]) setCategoryVisible(record.category, true);
+    if (!passesGroupFilter(record, new Set(s.hiddenLeaves))) {
+      const leaf = record.primaryGroup && record.filterLeaves.includes(record.primaryGroup) ? record.primaryGroup : record.filterLeaves[0];
+      if (leaf) setLeavesVisible([leaf], true);
+    }
     select(record.noradId);
     useGlobeViewStore.getState().requestFocus('selected');
     setOpen(false);
@@ -111,6 +126,7 @@ export function SatelliteSearch() {
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setIncludeHidden(false);
             setActive(0);
             setOpen(true);
           }}
@@ -182,9 +198,18 @@ export function SatelliteSearch() {
               <span className="ml-auto text-[10px] text-faint">not in loaded groups</span>
             </button>
           )}
-          {open && query.trim() !== '' && hits.length === 0 && !offerDownload && (
+          {open && query.trim() !== '' && hiddenMatches !== '' && (
+            <button
+              type="button"
+              onClick={() => setIncludeHidden(true)}
+              className="w-full border-t border-line px-2 py-1.5 text-left font-mono text-[11px] text-muted hover:text-ink"
+            >
+              {hiddenMatches} more in hidden groups: list them
+            </button>
+          )}
+          {open && query.trim() !== '' && hits.length === 0 && hiddenMatches === '' && !offerDownload && (
             <p className="px-2 py-2 text-[12px] text-muted">
-              No loaded object matches. Enter a NORAD number to download one, or enable more groups in Settings.
+              No loaded object matches. Enter a NORAD number to download one.
             </p>
           )}
         </div>
@@ -219,7 +244,7 @@ function ResultRow({
       <span className="inline-block size-2 shrink-0" style={{ background: CATEGORY_COLORS[record.category] }} />
       <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{record.name}</span>
       <span className="font-mono text-[11px] text-muted tabular">{record.noradId}</span>
-      <span className="hidden w-24 truncate text-[10px] text-faint sm:inline">{CATEGORY_LABELS[record.category]}</span>
+      <span className="hidden w-24 truncate text-[10px] text-faint sm:inline">{recordGroupLabel(record)}</span>
       <TrackButton noradId={record.noradId} name={record.name} />
       <button
         type="button"

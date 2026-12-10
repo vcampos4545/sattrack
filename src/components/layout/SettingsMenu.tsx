@@ -1,9 +1,9 @@
 import { RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useCatalogHealth } from '../../hooks/use-catalog-health';
-import { CATALOG_GROUPS } from '../../services/celestrak';
 import { useSatelliteStore } from '../../stores/satellite-store';
 import { DEFAULT_SETTINGS, useSettingsStore, type OrbitScope, type Settings } from '../../stores/settings-store';
+import type { CatalogGroupStatus } from '../../types/satellite';
 import { formatDuration, formatLocal } from '../../utils/format';
 
 const REFRESH_CHOICES_H = [2, 6, 12, 24, 72];
@@ -220,9 +220,8 @@ export function SettingsMenu({ onClose }: { onClose: () => void }) {
 }
 
 function DataSection({ autoRefreshHours, onAutoRefresh }: { autoRefreshHours: number; onAutoRefresh: (h: number) => void }) {
-  const enabledGroups = useSatelliteStore((s) => s.enabledGroups);
   const groupStatus = useSatelliteStore((s) => s.groupStatus);
-  const setGroupEnabled = useSatelliteStore((s) => s.setGroupEnabled);
+  const pendingCount = useSatelliteStore((s) => s.pendingGroupIds.length);
   const loadCatalog = useSatelliteStore((s) => s.loadCatalog);
   const loading = useSatelliteStore((s) => s.loadState === 'loading');
   const health = useCatalogHealth();
@@ -258,34 +257,45 @@ function DataSection({ autoRefreshHours, onAutoRefresh }: { autoRefreshHours: nu
         <span className={health.epochCounts.stale ? 'text-danger' : ''}>{health.epochCounts.stale} stale</span>
         {health.rejectedCount > 0 && <> · {health.rejectedCount} rejected</>}
       </div>
-      <ul className="space-y-0.5 pt-1">
-        {CATALOG_GROUPS.map((g) => {
-          const status = groupStatus.find((st) => st.groupId === g.id);
-          const checked = enabledGroups.includes(g.id);
-          return (
-            <li key={g.id}>
-              <label className="flex cursor-pointer items-center gap-2 py-0.5" title={status?.error ?? undefined}>
-                <input type="checkbox" checked={checked} onChange={(e) => setGroupEnabled(g.id, e.target.checked)} className="accent-accent" />
-                <span>{g.label}</span>
-                {!g.defaultEnabled && <span className="text-[11px] text-warn">~{g.approxCount.toLocaleString()} objects</span>}
-                <span className={`ml-auto font-mono text-[11px] tabular ${status?.error ? 'text-warn' : 'text-faint'}`}>
-                  {checked && status
-                    ? `${status.recordCount}${status.error ? (status.source === 'cache' ? ' · cached' : ' · failed') : ''}`
-                    : ''}
-                </span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+      <SourceSummary groupStatus={groupStatus} pendingCount={pendingCount} />
       <Row label="Auto-refresh after" htmlFor="auto-refresh">
         <SelectSetting id="auto-refresh" value={autoRefreshHours} choices={REFRESH_CHOICES_H} format={(h) => formatDuration(h * 3_600_000)} onPick={onAutoRefresh} />
       </Row>
       <p className="text-[11px] leading-relaxed text-faint">
-        CelesTrak updates about every 2 hours. Cached data is reused until it is older than this interval and is never
-        re-downloaded more than once per 2 hours. Offline, the cached copy is used and flagged.
+        Every CelesTrak group is downloaded. Element sets (Active Satellites, the debris groups and Analyst Satellites)
+        refresh on this interval; the lists of which objects belong to each group refresh once a day, one request at a
+        time. Nothing is re-downloaded more than once per 2 hours, and offline the cached copy is used and flagged.
       </p>
     </Section>
+  );
+}
+
+/** One line per role: how many sources loaded, from where, and which failed. */
+function SourceSummary({ groupStatus, pendingCount }: { groupStatus: readonly CatalogGroupStatus[]; pendingCount: number }) {
+  const line = (role: CatalogGroupStatus['role'], label: string) => {
+    const rows = groupStatus.filter((g) => g.role === role);
+    if (rows.length === 0) return null;
+    const failed = rows.filter((g) => g.error);
+    const cached = rows.filter((g) => g.source === 'cache' && !g.error).length;
+    const loaded = rows.filter((g) => g.source !== 'none').length;
+    const objects = rows.reduce((n, g) => n + g.recordCount, 0);
+    return (
+      <li className="flex items-baseline gap-2" title={failed.map((g) => `${g.groupId}: ${g.error}`).join('\n') || undefined}>
+        <span>{label}</span>
+        <span className="ml-auto font-mono text-[11px] text-faint tabular">
+          {loaded}/{rows.length} loaded · {objects.toLocaleString()} rows
+          {cached > 0 && ` · ${cached} cached`}
+          {role === 'membership' && pendingCount > 0 && ` · ${pendingCount} downloading`}
+          {failed.length > 0 && <span className="text-warn"> · {failed.length} failed</span>}
+        </span>
+      </li>
+    );
+  };
+  return (
+    <ul className="space-y-0.5 pt-1" data-testid="catalog-sources">
+      {line('elements', 'Element sets')}
+      {line('membership', 'Group lists')}
+    </ul>
   );
 }
 

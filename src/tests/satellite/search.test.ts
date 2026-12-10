@@ -8,6 +8,8 @@ function rec(noradId: number, name: string, intlDesignator = ''): SatelliteRecor
     name,
     category: 'other',
     groups: [],
+    primaryGroup: null,
+    filterLeaves: ['other:added'],
     tle: { intlDesignator } as SatelliteRecord['tle'],
     tleSourceGroup: null,
   };

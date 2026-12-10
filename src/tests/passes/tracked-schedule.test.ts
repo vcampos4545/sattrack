@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PassSearchResult } from '../../core/orbit/pass-prediction';
 import { passSearchCount, retainPassScheduler } from '../../services/pass-scheduler';
 import { createSatelliteCatalog } from '../../services/satellite-catalog';
+import { tleToCsv } from '../fixtures/omm-csv';
 import { createMemoryStore } from '../../services/storage';
 import { useObserverStore } from '../../stores/observer-store';
 import { mergePassSchedule, usePassStore } from '../../stores/pass-store';
@@ -120,8 +121,10 @@ describe('pass scheduler with the Tracked list', () => {
     setCatalogService(
       createSatelliteCatalog({
         cache: createMemoryStore(),
-        fetchImpl: async () => new Response([...ISS, ...POLAR].join('\n')),
+        fetchImpl: async (input) =>
+          new Response(String(input).includes('GROUP=stations&') ? tleToCsv([...ISS, ...POLAR].join('\n')) : 'No GP data found'),
         logger: { info: () => {}, warn: () => {} },
+        membershipStaggerMs: 0,
       }),
     );
     setWallClock(() => EPOCH_MS);
@@ -129,7 +132,7 @@ describe('pass scheduler with the Tracked list', () => {
     useTimeStore.getState().pause();
     useSettingsStore.getState().update({ passCount: 4, passSearchDays: 1, passScanStepS: 60, elevationMaskDeg: 10 });
     useObserverStore.getState().setLocation({ latitudeDeg: 40.015, longitudeDeg: -105.27, altitudeM: 1655, source: 'manual' });
-    useSatelliteStore.setState({ enabledGroups: ['stations'], extraNoradIds: [], removedIds: [], trackedIds: [], trackedOnly: false, selectedId: null });
+    useSatelliteStore.setState({ extraNoradIds: [], removedIds: [], hiddenLeaves: [], trackedIds: [], trackedOnly: false, selectedId: null });
     await useSatelliteStore.getState().loadCatalog();
     vi.spyOn(console, 'debug').mockImplementation(() => {});
   });
@@ -180,8 +183,8 @@ describe('pass scheduler with the Tracked list', () => {
     const before = passSearchCount();
     const sat = useSatelliteStore.getState();
     sat.selectSatellitePass(25544, usePassStore.getState().passes[0]!.id);
-    sat.setCategoryVisible('iss', false);
-    sat.setCategoryVisible('iss', true);
+    sat.setLeavesVisible(['stations'], false);
+    sat.setLeavesVisible(['stations'], true);
     await settled();
     expect(passSearchCount()).toBe(before);
     expect(useSatelliteStore.getState().selectedId).toBe(25544);

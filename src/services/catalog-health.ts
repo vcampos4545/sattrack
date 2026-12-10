@@ -34,7 +34,7 @@ export interface CatalogHealthInput {
 
 export interface CatalogHealth {
   level: HealthLevel;
-  /** Wall-clock ms of the oldest download in use, or null if nothing was ever downloaded. */
+  /** Wall-clock ms of the oldest element-set download in use, or null if nothing was ever downloaded. */
   oldestFetchMs: number | null;
   /** Wall-clock age of the oldest download in use, ms. */
   dataAgeMs: number | null;
@@ -51,16 +51,26 @@ export interface CatalogHealth {
 }
 
 export function summarizeCatalogHealth(input: CatalogHealthInput): CatalogHealth {
-  const fetched = input.groupStatus.map((g) => g.fetchedAtMs).filter((t): t is number => t !== null);
+  // Data age follows the element sources. Group lists (membership) refresh
+  // daily on purpose and would otherwise make fresh elements look a day old.
+  const fetched = input.groupStatus
+    .filter((g) => g.role === 'elements')
+    .map((g) => g.fetchedAtMs)
+    .filter((t): t is number => t !== null);
   const oldestFetchMs = fetched.length ? Math.min(...fetched) : null;
 
+  // Element sources first: their error is the real cause when nothing loads
+  // (group lists are skipped once CelesTrak is unreachable).
+  const groupFailures = (role: CatalogGroupStatus['role']) =>
+    input.groupStatus
+      .filter((g) => g.error && g.role === role)
+      .map((g) => ({ label: `group ${g.groupId}`, error: g.error as string, source: g.source }));
   const failedSources: CatalogHealth['failedSources'] = [
-    ...input.groupStatus
-      .filter((g) => g.error)
-      .map((g) => ({ label: `group ${g.groupId}`, error: g.error as string, source: g.source })),
+    ...groupFailures('elements'),
     ...(input.extraStatus ?? [])
       .filter((e) => e.error)
       .map((e) => ({ label: `NORAD ${e.noradId}`, error: e.error as string, source: e.source })),
+    ...groupFailures('membership'),
   ];
   const servingCacheAfterError = failedSources.some((f) => f.source === 'cache');
 
