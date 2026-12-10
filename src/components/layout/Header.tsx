@@ -1,4 +1,4 @@
-import { Globe2, MapPin, RadioTower, Satellite, Settings } from 'lucide-react';
+import { Globe2, MapPin, RadioTower, Settings } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { setAppView, useAppView, type AppView } from '../../hooks/use-app-view';
 import { useObserverStore } from '../../stores/observer-store';
@@ -23,7 +23,7 @@ function ViewTabs({ view }: { view: AppView }) {
       onClick={() => setAppView(v)}
       aria-current={view === v ? 'page' : undefined}
       aria-label={label}
-      className={`flex items-center gap-1.5 border px-2 py-1 text-[11px] ${view === v ? 'border-line-strong bg-panel-raised text-ink' : 'border-transparent text-muted hover:text-ink'}`}
+      className={`flex cursor-pointer items-center gap-1.5 border px-2 py-1 text-[11px] transition-colors ${view === v ? 'border-accent/60 bg-panel-raised text-ink' : 'border-line text-muted hover:border-line-strong hover:bg-panel-raised hover:text-ink'}`}
     >
       <Icon className="size-3.5" aria-hidden />
       <span className="hidden sm:inline">{label}</span>
@@ -55,7 +55,7 @@ export function Header() {
   return (
     <header className="relative z-20 flex h-11 shrink-0 items-center gap-4 border-b border-line bg-panel px-4">
       <div className="flex items-center gap-2">
-        <Satellite className="size-4 text-accent" aria-hidden />
+        <img src="/favicon.svg" alt="" className="size-5" aria-hidden />
         <span className="font-mono text-[13px] font-semibold tracking-[0.2em]">SATTRACK</span>
       </div>
       <ViewTabs view={view} />
