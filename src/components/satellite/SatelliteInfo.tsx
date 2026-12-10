@@ -1,7 +1,6 @@
 import { classifyEpochAge, epochAgeDays } from '../../core/orbit/time-utils';
 import { useSelectedSatellite } from '../../hooks/use-selected-satellite';
-import { CATEGORY_LABELS } from '../../types/satellite';
-import { CATEGORY_COLORS } from '../../utils/category-colors';
+import { CATEGORY_COLORS, recordGroupLabel } from '../../utils/category-colors';
 import { formatLatitude, formatLongitude, formatNumber, formatUtc } from '../../utils/format';
 import { ElementSetPanel } from './ElementSetPanel';
 import { OrbitalElementsPanel } from './OrbitalElementsPanel';
@@ -60,7 +59,7 @@ export function SatelliteInfo() {
       <div className="col-span-2 min-w-0">
         <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.12em] text-faint">
           <span className="inline-block size-2" style={{ background: CATEGORY_COLORS[record.category] }} />
-          {CATEGORY_LABELS[record.category]}
+          {recordGroupLabel(record)}
         </div>
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-[14px] font-medium">{record.name}</span>

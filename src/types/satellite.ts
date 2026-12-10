@@ -5,53 +5,50 @@
  */
 
 /**
- * Display category. When an object belongs to several CelesTrak groups, the
- * category is chosen by `CATEGORY_PRIORITY` (first match wins).
+ * Color class of an object, shared by the globe markers, orbit lines and
+ * legends. Derived from the object's primary CelesTrak group (see
+ * `pickPrimaryGroup` in `services/celestrak-groups.ts`).
  */
 export type SatelliteCategory =
   | 'iss'
   | 'stations'
   | 'gnss'
   | 'weather'
-  | 'starlink'
-  | 'amateur'
   | 'science'
-  | 'active'
-  | 'other';
+  | 'amateur'
+  | 'comms'
+  | 'starlink'
+  | 'misc'
+  | 'other'
+  | 'debris';
 
+/** Tie-break order for search results (earlier first). */
 export const CATEGORY_PRIORITY: readonly SatelliteCategory[] = [
   'iss',
   'stations',
   'gnss',
   'weather',
-  'starlink',
-  'amateur',
   'science',
-  'active',
+  'amateur',
+  'comms',
+  'starlink',
+  'misc',
   'other',
+  'debris',
 ];
 
-export const CATEGORY_LABELS: Record<SatelliteCategory, string> = {
-  iss: 'ISS',
-  stations: 'Space stations',
-  gnss: 'GPS / GNSS',
-  weather: 'Weather',
-  starlink: 'Starlink',
-  amateur: 'Amateur radio',
-  science: 'Science',
-  active: 'Active',
-  other: 'Other',
-};
+/**
+ * Identifier of a CelesTrak group (see `services/celestrak-groups.ts`): the
+ * CelesTrak `GROUP` value (e.g. `stations`) or `SPECIAL` value (e.g. `gpz`).
+ */
+export type CatalogGroupId = string;
 
-/** Identifier of a predefined CelesTrak group (see `services/celestrak.ts`). */
-export type CatalogGroupId =
-  | 'stations'
-  | 'weather'
-  | 'gps-ops'
-  | 'amateur'
-  | 'science'
-  | 'starlink'
-  | 'active';
+/**
+ * Identifier of a leaf of the group filter tree: a CelesTrak group id, or one
+ * of the synthetic leaves `other:unlisted` (in no listed group) and
+ * `other:added` (added by NORAD id only).
+ */
+export type FilterLeafId = string;
 
 /** One validated two-line element set, as parsed by `core/orbit/tle-parser.ts`. */
 export interface TleRecord {
@@ -90,6 +87,10 @@ export interface SatelliteRecord {
   category: SatelliteCategory;
   /** CelesTrak groups this object was loaded from. Empty when added by NORAD ID only. */
   groups: CatalogGroupId[];
+  /** Group that decides the color and the label shown next to the name, or null. */
+  primaryGroup: CatalogGroupId | null;
+  /** Filter tree leaves this object belongs to (at least one). Drawn when any of them is shown. */
+  filterLeaves: FilterLeafId[];
   tle: TleRecord;
   /**
    * The download `tle` was taken from: a CelesTrak group, or `null` when it
@@ -108,6 +109,8 @@ export type CatalogSource = 'network' | 'cache' | 'none';
 /** Per-group status after a catalog load. */
 export interface CatalogGroupStatus {
   groupId: CatalogGroupId;
+  /** `elements`: a primary element-set source; `membership`: a group list refreshed daily. */
+  role: 'elements' | 'membership';
   source: CatalogSource;
   /** Wall-clock UTC ms when the data was downloaded from CelesTrak, or null if never. */
   fetchedAtMs: number | null;

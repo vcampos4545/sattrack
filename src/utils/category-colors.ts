@@ -1,4 +1,5 @@
-import type { SatelliteCategory } from '../types/satellite';
+import { ADDED_LEAF, leafLabel, UNLISTED_LEAF } from '../services/celestrak-groups';
+import type { SatelliteCategory, SatelliteRecord } from '../types/satellite';
 
 /**
  * One color per category, shared by the globe markers, orbit lines, legends
@@ -9,9 +10,20 @@ export const CATEGORY_COLORS: Record<SatelliteCategory, string> = {
   stations: '#f4a261',
   gnss: '#4cc2ff',
   weather: '#7bd88f',
-  starlink: '#a78bfa',
-  amateur: '#f472b6',
   science: '#5eead4',
-  active: '#94a3b8',
-  other: '#64748b',
+  amateur: '#f472b6',
+  comms: '#c4b5fd',
+  starlink: '#8b5cf6',
+  misc: '#f87171',
+  other: '#94a3b8',
+  debris: '#78716c',
 };
+
+/**
+ * Short label of the group an object is shown under (its primary group),
+ * for lists and tooltips next to the category color.
+ */
+export function recordGroupLabel(record: SatelliteRecord): string {
+  if (record.primaryGroup) return leafLabel(record.primaryGroup);
+  return leafLabel(record.groups.length > 0 ? UNLISTED_LEAF : ADDED_LEAF);
+}

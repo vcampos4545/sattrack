@@ -1,8 +1,9 @@
 import { useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, ShaderMaterial } from 'three';
 import { extrapolateTwoBody, MAX_EXTRAPOLATION_S } from '../../core/orbit/extrapolation';
 import { useSatelliteStore } from '../../stores/satellite-store';
+import type { TleRecord } from '../../types/satellite';
 import { useSettingsStore } from '../../stores/settings-store';
 import { getSimTimeMs } from '../../stores/time-store';
 import { CATEGORY_COLORS } from '../../utils/category-colors';
@@ -37,6 +38,12 @@ const fragment = /* glsl */ `
 `;
 
 const tmpKm = new Float64Array(3);
+
+function sameElements(a: readonly TleRecord[], b: readonly TleRecord[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 /**
  * All visible satellites as one `Points` draw call (a buffer geometry with
@@ -89,14 +96,24 @@ export function SatelliteMarkers() {
   }, [material, pixelRatio]);
 
   // Hand the new set to the propagator and size the shared frame buffers.
+  // While group lists download, `visible` is rebuilt with new memberships
+  // (and colors) but mostly the same element sets; re-initializing SGP4 for
+  // ~20k objects then would only blank the markers until the next batch.
+  const lastTles = useRef<readonly TleRecord[]>([]);
   useEffect(() => {
-    propagator.setSatellites(visible);
+    const tles = visible.map((r) => r.tle);
+    if (!sameElements(lastTles.current, tles)) {
+      propagator.setSatellites(visible);
+      lastTles.current = tles;
+    }
     markers.records = visible;
     markers.indexById = new Map(visible.map((r, i) => [r.noradId, i]));
     markers.positions = geometry.getAttribute('position').array as Float32Array;
     markers.valid = new Uint8Array(visible.length);
     return () => geometry.dispose();
   }, [visible, geometry, propagator, markers]);
+  // A new propagator (globe remounted) needs the set even if it did not change.
+  useEffect(() => () => void (lastTles.current = []), [propagator]);
 
   useFrame(() => {
     const simMs = getSimTimeMs();

@@ -9,7 +9,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PERSIST_KEYS, safeLocalStorage } from '../../services/storage';
 import { DEFAULT_OBSERVER, useObserverStore } from '../../stores/observer-store';
-import { DEFAULT_CATEGORY_FILTER, migrateSatellitePersist, useSatelliteStore } from '../../stores/satellite-store';
+import { migrateSatellitePersist, useSatelliteStore } from '../../stores/satellite-store';
 import { DEFAULT_SETTINGS, sanitizeSettings, useSettingsStore, type Settings } from '../../stores/settings-store';
 
 const storage = safeLocalStorage();
@@ -106,28 +106,25 @@ describe('observer persistence', () => {
 });
 
 describe('catalog selection persistence', () => {
-  it('restores enabled groups, removed objects, added NORAD ids, filters and the selection', async () => {
+  it('restores removed objects, added NORAD ids, hidden groups and the selection', async () => {
     useSatelliteStore.setState({
-      enabledGroups: ['stations', 'starlink'],
       removedIds: [48274],
       extraNoradIds: [5],
-      categoryFilter: { ...DEFAULT_CATEGORY_FILTER, starlink: false },
+      hiddenLeaves: ['starlink', 'other:unlisted'],
       selectedId: 25544,
     });
     await reload(PERSIST_KEYS.satellites, useSatelliteStore, {
-      enabledGroups: [],
       removedIds: [],
       extraNoradIds: [],
-      categoryFilter: { ...DEFAULT_CATEGORY_FILTER },
+      hiddenLeaves: [],
       selectedId: null,
     });
     const s = useSatelliteStore.getState();
-    expect(s.enabledGroups).toEqual(['stations', 'starlink']);
     expect(s.removedIds).toEqual([48274]);
     expect(s.extraNoradIds).toEqual([5]);
-    expect(s.categoryFilter.starlink).toBe(false);
-    expect(s.categoryFilter.iss).toBe(true);
+    expect(s.hiddenLeaves).toEqual(['starlink', 'other:unlisted']);
     expect(s.selectedId).toBe(25544);
+    useSatelliteStore.setState({ hiddenLeaves: [] });
     // Runtime data is never persisted.
     expect(stored(PERSIST_KEYS.satellites).state).not.toHaveProperty('satellites');
   });
@@ -153,14 +150,15 @@ describe('Tracked list persistence', () => {
   it('drops invalid stored ids and keeps defaults for corrupted fields', async () => {
     storage.setItem(
       PERSIST_KEYS.satellites,
-      JSON.stringify({ version: 2, state: { trackedIds: [25544, -1, 'x', 2.5], trackedOnly: 'yes', removedIds: null } }),
+      JSON.stringify({ version: 3, state: { trackedIds: [25544, -1, 'x', 2.5], trackedOnly: 'yes', removedIds: null, hiddenLeaves: ['starlink', 'no-such-group'] } }),
     );
     await useSatelliteStore.persist.rehydrate();
     const s = useSatelliteStore.getState();
     expect(s.trackedIds).toEqual([25544]);
     expect(s.trackedOnly).toBe(false);
     expect(s.removedIds).toEqual([]);
-    useSatelliteStore.setState({ trackedIds: [] });
+    expect(s.hiddenLeaves).toEqual(['starlink']);
+    useSatelliteStore.setState({ trackedIds: [], hiddenLeaves: [] });
   });
 
   it('migrates version 1, where removed objects were called untracked', async () => {
@@ -169,6 +167,7 @@ describe('Tracked list persistence', () => {
       extraNoradIds: [5],
       trackedIds: [],
       trackedOnly: false,
+      hiddenLeaves: [],
     });
     storage.setItem(PERSIST_KEYS.satellites, JSON.stringify({ version: 1, state: { untrackedIds: [48274], selectedId: 25544 } }));
     await useSatelliteStore.persist.rehydrate();
@@ -177,5 +176,34 @@ describe('Tracked list persistence', () => {
     expect(s.trackedIds).toEqual([]);
     expect(s).not.toHaveProperty('untrackedIds');
     useSatelliteStore.setState({ removedIds: [] });
+  });
+
+  it('migrates version 2 group downloads and category filters to hidden groups', async () => {
+    // Defaults (five groups, Starlink and active off): everything is shown now.
+    expect(
+      migrateSatellitePersist({ enabledGroups: ['stations', 'weather', 'gps-ops', 'amateur', 'science'], trackedIds: [1] }, 2),
+    ).toEqual({ trackedIds: [1], hiddenLeaves: [] });
+    // A default group switched off and categories hidden carry over.
+    const m = migrateSatellitePersist(
+      {
+        enabledGroups: ['stations', 'gps-ops', 'amateur', 'science', 'starlink'],
+        categoryFilter: { iss: true, stations: true, gnss: false, starlink: false, active: false, other: true },
+      },
+      2,
+    );
+    expect(new Set(m.hiddenLeaves)).toEqual(new Set(['weather', 'gps-ops', 'starlink', 'other:unlisted']));
+    expect(m).not.toHaveProperty('enabledGroups');
+    expect(m).not.toHaveProperty('categoryFilter');
+
+    storage.setItem(
+      PERSIST_KEYS.satellites,
+      JSON.stringify({ version: 2, state: { enabledGroups: ['stations'], categoryFilter: { science: false }, trackedIds: [25544] } }),
+    );
+    await useSatelliteStore.persist.rehydrate();
+    const s = useSatelliteStore.getState();
+    expect(new Set(s.hiddenLeaves)).toEqual(new Set(['weather', 'gps-ops', 'amateur', 'science']));
+    expect(s.trackedIds).toEqual([25544]);
+    expect(s).not.toHaveProperty('enabledGroups');
+    useSatelliteStore.setState({ hiddenLeaves: [], trackedIds: [] });
   });
 });

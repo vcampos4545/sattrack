@@ -8,9 +8,9 @@ import { formatUtc } from '../../utils/format';
 const SERVED_FROM = { network: 'downloaded this session', cache: 'from local cache', none: 'source status unknown' } as const;
 
 /**
- * Collapsible view of the raw element set behind the selected object, as
- * downloaded from CelesTrak (`FORMAT=tle`), with its epoch and where and when
- * it was downloaded. Collapsed by default. Reads cached catalog data only.
+ * Collapsible view of the element set behind the selected object, as a TLE
+ * written from CelesTrak's OMM download (see `core/orbit/omm.ts`), with its
+ * epoch and where and when it was downloaded. Collapsed by default. Reads cached catalog data only.
  */
 export function ElementSetPanel({ record }: { record: SatelliteRecord }) {
   const [open, setOpen] = useState(false);

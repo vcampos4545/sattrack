@@ -1,6 +1,7 @@
 import { CircleAlert, Database, RefreshCw, WifiOff } from 'lucide-react';
 import { useCatalogHealth } from '../../hooks/use-catalog-health';
 import { useSatelliteStore } from '../../stores/satellite-store';
+import type { CatalogGroupStatus } from '../../types/satellite';
 import { formatDuration, formatLocal, formatUtc } from '../../utils/format';
 
 /**
@@ -12,6 +13,7 @@ export function CatalogStatus() {
   const loadState = useSatelliteStore((s) => s.loadState);
   const activeCount = useSatelliteStore((s) => s.active.length);
   const groupStatus = useSatelliteStore((s) => s.groupStatus);
+  const pendingCount = useSatelliteStore((s) => s.pendingGroupIds.length);
   const loadCatalog = useSatelliteStore((s) => s.loadCatalog);
   const health = useCatalogHealth();
   const loading = loadState === 'loading';
@@ -19,10 +21,13 @@ export function CatalogStatus() {
   const details = [
     health.oldestFetchMs !== null ? `Oldest download: ${formatLocal(health.oldestFetchMs)} (${formatUtc(health.oldestFetchMs)})` : '',
     `Element sets at displayed time: ${health.epochCounts.fresh} fresh (<3 d), ${health.epochCounts.aging} aging (3-14 d), ${health.epochCounts.stale} stale (14+ d)`,
-    ...groupStatus.map(
-      (g) =>
-        `${g.groupId}: ${g.recordCount} objects, ${g.source}${g.fetchedAtMs ? `, downloaded ${formatUtc(g.fetchedAtMs)}` : ''}${g.rejectedCount ? `, ${g.rejectedCount} rejected` : ''}`,
-    ),
+    ...groupStatus
+      .filter((g) => g.role === 'elements')
+      .map(
+        (g) =>
+          `${g.groupId}: ${g.recordCount} objects, ${g.source}${g.fetchedAtMs ? `, downloaded ${formatUtc(g.fetchedAtMs)}` : ''}${g.rejectedCount ? `, ${g.rejectedCount} rejected` : ''}`,
+      ),
+    membershipSummary(groupStatus, pendingCount),
     ...health.failedSources.map((f) => `${f.label}: ${f.error}`),
     health.headline ?? '',
   ]
@@ -55,11 +60,21 @@ export function CatalogStatus() {
         onClick={() => void loadCatalog({ force: true })}
         disabled={loading}
         aria-label="Refresh orbital data"
-        title="Refresh orbital data from CelesTrak (at most once per 2 hours per group)"
+        title="Refresh element sets from CelesTrak (at most once per 2 hours; group lists refresh daily)"
         className="border border-line p-1 hover:border-line-strong disabled:opacity-50"
       >
         <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden />
       </button>
     </div>
   );
+}
+
+/** One tooltip line for the daily group-list downloads. */
+function membershipSummary(groupStatus: readonly CatalogGroupStatus[], pendingCount: number): string {
+  const rows = groupStatus.filter((g) => g.role === 'membership');
+  if (rows.length === 0) return '';
+  const loaded = rows.filter((g) => g.source !== 'none').length;
+  const times = rows.map((g) => g.fetchedAtMs).filter((t): t is number => t !== null);
+  const oldest = times.length ? `, oldest ${formatUtc(Math.min(...times))}` : '';
+  return `Group lists: ${loaded} of ${rows.length} loaded${pendingCount ? `, ${pendingCount} downloading` : ''}${oldest}`;
 }

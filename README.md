@@ -11,8 +11,9 @@ What it does:
 
 - **Primary 3D globe** with every loaded object at its SGP4 position, orbit
   paths, the observer, a lat/lon grid and the day/night terminator.
-- **Search and catalog** by name, NORAD id or designator; category filters;
-  add or remove objects; CelesTrak groups on demand.
+- **Search and catalog** over everything CelesTrak publishes (about 21,500
+  objects, debris included) by name, NORAD id or designator; a nested group
+  filter that mirrors CelesTrak's sections; add or remove objects.
 - **Observer location** from the browser, an offline place search, or manual
   latitude / longitude / altitude.
 - **Ground track and footprint** on a second globe, with the true
@@ -52,10 +53,13 @@ The end-to-end tests need a browser once: `npx playwright install chromium`,
 or use an installed Google Chrome with `PW_CHANNEL=chrome npm run test:e2e`.
 See [Testing](#testing).
 
-On first launch the app downloads the default catalog groups (space stations,
-weather, GPS operational, amateur radio, science; about 250 objects) and caches
-them in IndexedDB. Later launches reuse the cache until it is older than the
-auto-refresh interval (Settings, default 12 h). Manual refresh is in the header.
+On first launch the app downloads CelesTrak's whole GP catalog: the element
+sets first (about 20,000 objects on screen within a few seconds), then the
+list of members of each CelesTrak group, one request at a time over the next
+minute or so. Everything is cached in IndexedDB. Later launches reuse the
+cache until it is older than the auto-refresh interval (Settings, default
+12 h); group lists refresh once a day. Manual refresh is in the header. See
+[Data source etiquette](#data-source-etiquette) for the exact request pattern.
 
 ## Stack and why
 
@@ -81,6 +85,7 @@ src/
     constants.ts       WGS84, Earth rotation rate, time constants
     time-utils.ts      UTC ms <-> Julian date, GMST (IAU-82), TLE epochs, epoch age
     tle-parser.ts      TLE parsing and validation (checksums, ranges, Alpha-5)
+    omm.ts             CelesTrak OMM CSV parsing, written out as TLE lines (Alpha-5 for 6-digit ids)
     sgp4.ts            satellite.js wrapper: SatRec creation/caching, TEME propagation
     coordinate-transformations.ts  TEME -> ECEF (PEF), ECEF <-> WGS84 geodetic, wrapping
     observer.ts        Observer validation, observer ECEF, ECEF -> ENU
@@ -91,7 +96,8 @@ src/
     footprint.ts       Coverage footprint (true min-elevation contour), observer-in-footprint
     sky-track.ts       Sky-plot look-angle sampling, pointing separation
   services/
-    celestrak.ts       CelesTrak GP endpoints, group definitions, typed fetch errors
+    celestrak.ts       CelesTrak GP endpoints and typed fetch errors
+    celestrak-groups.ts  CelesTrak's sections and groups (static), filter tree, primary-group rules
     satellite-catalog.ts  Cache-first catalog loading, validation, merging
     storage.ts         IndexedDB / localStorage with in-memory fallbacks and fallback status
     catalog-health.ts  Data age, offline state, epoch-age counts, retry timing (pure)
@@ -161,9 +167,10 @@ range = |r_sat - r_obs|, range rate = (r_sat - r_obs) . v_sat / range
 `fresh`, under 14 days is `aging`, otherwise `stale`. The selected-object strip
 colors the epoch accordingly. Below that, two collapsible sections sit side by
 side: "Orbital elements" lists the SGP4 mean elements at the TLE epoch, and
-"Element set (TLE)" shows the raw three-line set the catalog kept for the
-object, its epoch, the CelesTrak query it came from and when that was
-downloaded, read from the already loaded catalog (`services/element-set-info.ts`). Records that fail validation or SGP4
+"Element set (TLE)" shows the three-line set the catalog kept for the
+object (written from CelesTrak's OMM download, see
+[Data source etiquette](#data-source-etiquette)), its epoch, the CelesTrak
+query it came from and when that was downloaded, read from the already loaded catalog (`services/element-set-info.ts`). Records that fail validation or SGP4
 initialization are dropped and counted (`CatalogGroupStatus.rejectedCount`),
 never silently fixed. Propagation failures (for example a decayed orbit) return
 `null` / `ok: false` rather than a position.
@@ -379,8 +386,9 @@ equirectangular canvas texture with a 15-degree graticule.
   three-globe example assets). The mesh is scaled to the WGS84 ellipsoid. The
   day/night terminator uses `core/orbit/sun-position.ts` (Astronomical Almanac
   low-precision Sun, ~0.01 deg).
-- **Markers.** One `Points` draw call for all visible objects, colored by
-  `CATEGORY_COLORS`. SGP4 runs in a Web Worker (`propagation/`) at
+- **Markers.** One `Points` draw call for all visible objects (about 21,500
+  with every group shown), colored by `CATEGORY_COLORS` from each object's
+  primary group. SGP4 runs in a Web Worker (`propagation/`) at
   `settings.propagationHz`, or sooner when simulation time moves more than 20 s.
   Each frame extrapolates with a third-order two-body series
   (`core/orbit/extrapolation.ts`, < 50 m at 20 s). Markers are hidden rather
@@ -395,8 +403,21 @@ equirectangular canvas texture with a 15-degree graticule.
 - **Search** (header, press `/`): name, NORAD id or international designator.
   The star on a row adds it to or removes it from the Tracked list; "Remove"
   drops it from the catalog (and "Restore" brings it back). A NORAD number not
-  in the loaded groups can be downloaded. Category chips at the bottom of the
-  globe filter.
+  in the loaded groups can be downloaded. Search covers the objects the group
+  filter shows; matches in hidden groups are counted and can be listed, and
+  picking one shows its group again.
+- **Group filter** ("Groups" at the bottom left of the globe). A tree of
+  CelesTrak's sections (Special-Interest, Weather & Earth Resources,
+  Communications, Navigation, Scientific, Miscellaneous) with their groups
+  nested beneath, plus "Other" for objects in no listed group and objects
+  added by NORAD ID. Section checkboxes are tri-state; every node shows its
+  object count; "Show all" and "Hide all" reset it. Groups overlap (a GPS
+  satellite is in GNSS, GPS Operational and SARSAT), so an object is drawn
+  when any group it belongs to is shown. Filtering never re-downloads.
+  "Active Satellites" is not a filter node: it holds nearly everything, so
+  as a node it would keep almost every object drawn whatever else is hidden.
+
+  ![Group filter with Communications expanded](docs/screenshots/group-filter.png)
 - **Tracked list.** A user-curated, persisted list of objects to follow. Add
   from search results or the star on the selected-object strip; the "Tracked"
   button on the globe toolbar lists them (click to select, star to remove).
@@ -424,21 +445,30 @@ display only (the time bar's offset from real time).
 **Catalog and selection.** `stores/satellite-store.ts`:
 - `satellites` (everything loaded), `active` (minus user-removed,
   `removedIds`), `trackedRecords` (loaded records of the Tracked list
-  `trackedIds`, in list order), `visible` (active, category filter on, and on
-  the Tracked list when `trackedOnly`), `byId`. These are stable arrays
+  `trackedIds`, in list order), `visible` (active, passing the group filter
+  `hiddenLeaves`, and on the Tracked list when `trackedOnly`), `byId`. These are stable arrays
   recomputed in actions, so they are safe to subscribe to.
 - Naming: "removed" is the catalog (objects hidden from their groups);
   "tracked" is only the user's Tracked list. Persisted state before version 2
-  called removed objects `untrackedIds` and is migrated.
+  called removed objects `untrackedIds` and is migrated. Version 2 stored
+  `enabledGroups` (which groups to download) and a per-category filter;
+  version 3 always downloads everything and migrates both to `hiddenLeaves`:
+  categories the user switched off and default groups they disabled stay
+  hidden; Starlink and "active" being off was the old default and is not
+  carried over.
 - `selectedId`, `select(id)`, `selectedPassId`, `selectPass(id)`,
   `selectSatellitePass(id, passId)`. Changing the selection with `select`
   clears the pass. Use `selectSelectedSatellite` as the selector.
 - Catalog: `addNoradId(id)` (downloads by catalog number if needed, restores a
   removed object), `removeObject(id)` (also drops it from the Tracked list),
-  `restoreRemoved()`, `setCategoryVisible`, `setGroupEnabled`, `loadCatalog({ force })`.
+  `restoreRemoved()`, `setLeavesVisible(leaves, visible)`, `showAllLeaves()`,
+  `loadCatalog({ force })`. Each `SatelliteRecord` carries `groups` (every
+  CelesTrak membership), `primaryGroup` (decides color and label; see
+  `pickPrimaryGroup`) and `filterLeaves`.
 - Tracked list: `addTracked(id)` (adds to the catalog too), `removeTracked(id)`,
   `setTrackedOnly(on)`.
-- Status: `loadState`, `loadError`, `groupStatus`, `lastLoadedAtMs`.
+- Status: `loadState`, `loadError`, `groupStatus` (with each source's
+  `role`), `pendingGroupIds` (group lists still downloading), `lastLoadedAtMs`.
 
 **Observer.** `stores/observer-store.ts`: `location: ObserverLocation`
 (degrees, altitude in meters, `source` is `'default'` until the user sets one),
@@ -528,7 +558,11 @@ Station view is open; all of its state lives in stores.
 | Time controls bar | `components/layout/TimeControls.tsx` |
 
 `CATEGORY_COLORS` (`utils/category-colors.ts`) is the shared palette for
-categories across all views.
+categories across all views. An object's category comes from its primary
+group: the first of its groups in CelesTrak's page order that is not
+cross-cutting (launch date, brightness, GEO zone, a union such as GNSS, or a
+hosted payload list such as SARSAT). The tree draws cross-cutting groups with
+an outlined swatch.
 
 ## Time controls
 
@@ -602,15 +636,46 @@ exported separately for a future antenna view with its own data.
 ## Data source etiquette
 
 CelesTrak regenerates GP data about every 2 hours and asks clients not to
-download the same data more often. The catalog service enforces a 2-hour floor
-even for manual refresh, shares one request between concurrent loads, and falls
-back to cached data (with a visible warning) when a download fails. Large
-groups (Starlink, all active satellites) are opt-in in Settings.
+download the same data more often; it answers repeat downloads with HTTP 403
+and can block an IP. It counts the same group in another format as the same
+data.
 
-The app requests TLE format. Catalog numbers above 99999 use Alpha-5 encoding,
-which the parser decodes. Moving to OMM JSON (`FORMAT=json`, supported by
-`satellite.js`'s `json2satrec`) is the long-term path once the catalog
-outgrows TLEs.
+The list of groups is static data in `services/celestrak-groups.ts`, copied
+from [CelesTrak's GP page](https://celestrak.org/NORAD/elements/) (read on
+2026-12-10): 49 groups in six sections. "Movers" (a table page with no GP
+query) and Supplemental GP are left out. The page is never scraped at runtime.
+
+Request pattern (`services/satellite-catalog.ts`):
+
+| Source | Requests | Refreshed |
+|---|---|---|
+| Element sets: Active Satellites, the three debris groups, Analyst Satellites | 5, in parallel | auto-refresh interval (default 12 h); "Refresh now" once they are 2 h old |
+| Objects added by NORAD id | 1 each | same as element sets |
+| Group lists: the other 44 groups | 1 at a time, 1.5 s apart, after the element sets are on screen | once a day (or the auto-refresh interval, if longer); never by "Refresh now" |
+
+- A first launch makes 49 requests, about 5.8 MB in total (3.1 MB of element
+  sets, 2.8 MB of group lists), spread over about a minute. A typical launch
+  makes none. With the default 12 h interval, a day of background refreshes
+  makes two rounds of 5 element-set requests and one round of group lists.
+- Every source has its own cache entry and timestamp, so daily refreshes stay
+  spread out. One queue serves every load, so overlapping loads never run two
+  group-list downloads at once, and concurrent loads of one source share a
+  request.
+- When CelesTrak answers with an error (403, 5xx, "No GP data found"), that
+  source is not requested again for 15 minutes, even across page reloads.
+  Being offline does not count.
+- The 2-hour floor applies to every request, manual refresh included.
+
+Format: the app requests OMM CSV (`FORMAT=csv`). CelesTrak ran out of
+five-digit catalog numbers in July 2026 and publishes no TLEs for newer
+objects, so `FORMAT=tle` silently misses every recent launch (1,149 active
+objects on 2026-12-10). `core/orbit/omm.ts` writes each CSV row as TLE lines
+(Alpha-5 for numbers 100000 to 339999) and validates them with the same TLE
+parser, so propagation and the TLE panel keep one representation. The lines
+match CelesTrak's own TLEs except for the occasional last eccentricity digit
+(the CSV carries one more digit; positions agree within about 20 m six hours
+from epoch). Older TLE caches (`tle:group:*`) are used only as an offline
+fallback and deleted after the first successful download.
 
 ## Settings and persistence
 
@@ -625,7 +690,7 @@ setting, grouped by what it affects:
 | Ground track and footprint | Footprint minimum elevation, predicted track length | 0°, 1 rev |
 | Globe | Orbit paths on/off, selected or all visible, orbit length, lat/lon grid, day/night terminator | on, selected, 1 rev, on, on |
 | Performance | SGP4 update rate for the bulk propagation | 1 Hz |
-| Orbital data | Catalog groups, auto-refresh interval, refresh now | 5 groups, 12 h |
+| Orbital data | Auto-refresh interval, refresh now, status of element-set and group-list downloads | 12 h |
 
 The same values can also be changed inline on the panels that use them (the
 mask on the passes panel, the orbit toggles on the globe, the footprint slider
@@ -640,8 +705,8 @@ What is stored where:
 | Settings | localStorage | `sattrack.settings.v1` |
 | Station address, token, auto-connect, spectrum color range, tuning step, recording format, click target, volume and mute | localStorage | `sattrack.station.v1` |
 | Observer location | localStorage | `sattrack.observer.v1` |
-| Enabled groups, removed and added objects, category filters, Tracked list and "Tracked only", selection | localStorage | `sattrack.satellites.v1` |
-| Downloaded TLE text and download time, per group / NORAD id | IndexedDB `sattrack` / `kv` | `tle:group:<id>`, `tle:catnr:<id>` |
+| Hidden filter groups, removed and added objects, Tracked list and "Tracked only", selection | localStorage | `sattrack.satellites.v1` |
+| Downloaded OMM CSV text and download time, per group / NORAD id; last refused download | IndexedDB `sattrack` / `kv` | `gp:group:<id>`, `gp:catnr:<id>`, `<key>:refused` |
 
 Stored values are validated on load: numbers are clamped, wrong types and
 unparseable JSON fall back to defaults, and fields added in a later version
@@ -653,7 +718,9 @@ removed from their groups (with "Restore all") and objects added by NORAD id.
 ## Data refresh, offline use and errors
 
 **Refresh.** On launch the catalog comes from IndexedDB when it is younger
-than the auto-refresh interval; otherwise it is downloaded. A background
+than the auto-refresh interval; otherwise it is downloaded (element sets on
+this interval, group lists daily; see
+[Data source etiquette](#data-source-etiquette)). A background
 check every 5 minutes reloads once the interval has passed. Manual refresh
 (header button or "Refresh now") skips the interval but still honors
 CelesTrak's 2-hour floor. The header shows the object count, how long ago the
@@ -756,7 +823,7 @@ objects:
 | Marker positions (SGP4, all visible objects) | propagation worker | `propagationHz` (default 1 Hz), or sooner when simulation time moves more than 20 s |
 | Marker motion between batches | main thread, per frame | two-body extrapolation into one `Points` buffer (no per-object nodes, no allocation) |
 | "All visible" orbit paths | orbit-sampling worker, started on first use | when the set, length or simulation window changes |
-| Catalog download, parse, SGP4 validation, merge | main thread (async I/O) | launch (cache first), group toggles, refresh |
+| Catalog download, parse, SGP4 validation, merge | main thread (async I/O); rows shared between groups are parsed and checked once | launch (cache first), refresh, each group list as it arrives (results applied at most every 2.5 s) |
 | Pass prediction | pass worker | selection, observer, element-set or settings change, or when a pass ends |
 | Text panels | React, 1 to 2 Hz | selectors on stable store slices; 3D views read the clock in their frame loop instead of re-rendering |
 | Ground-track objects | main thread, per frame | every drawn object propagated once per frame; footprint and track rebuilds for non-selected objects share a per-frame budget |
@@ -764,6 +831,25 @@ objects:
 
 Every worker has a main-thread fallback that runs the same code, so the app
 still works where module workers are unavailable (and in the unit tests).
+
+Measured with the full catalog (21,548 objects, 38,849 group rows) on an
+Apple M3 Pro laptop, Chromium, CelesTrak responses replayed from disk:
+
+| | 5 default groups (before) | Starlink + all active (before, opt-in) | Full catalog (now, default) |
+|---|---|---|---|
+| Objects | 253 | 15,777 | 21,548 |
+| First objects on screen, empty cache | 0.22 s | 0.44 s | 0.41 s (20,188 objects) |
+| Whole catalog, empty cache | same | same | about 60 s (group lists staggered) |
+| Reload with cache | 0.21 s | 0.25 s | 0.39 s |
+| Frame rate, idle globe | 60 fps | 60 fps | 60 fps |
+| Frame rate while group lists load | n/a | n/a | 59.7 fps, 2 frames over 50 ms in 65 s |
+| Parse, validate, merge every group | | | 0.17 to 0.22 s; 21 ms when unchanged |
+
+Search over the whole catalog answers in under 50 ms per keystroke, and
+hiding or showing groups (including all of them at once) caused no frame over
+34 ms. While group lists arrive, records are rebuilt with new memberships but
+the propagation worker is only re-seeded when the element sets themselves
+change, so markers never blink.
 
 ## Station view (RTL-SDR on a Raspberry Pi)
 
@@ -862,11 +948,15 @@ connection.
 - **Altitude reference.** Place elevations are above mean sea level but used
   as height above the WGS84 ellipsoid (up to about ±100 m difference;
   negligible for look angles).
-- **TLE format.** Data is requested as TLE; objects beyond Alpha-5 catalog
-  numbers will need the OMM JSON path.
-- **Large groups.** "All active satellites" (about 13,000 objects) works but
-  is opt-in; it is parsed and validated on the main thread when loaded (no
-  dropped frames measured at 5,400 objects; see [Performance](#performance)).
+- **Alpha-5 ceiling.** Element sets are kept as TLE lines, which hold
+  catalog numbers up to 339999 (Alpha-5). Rows above that are rejected and
+  counted; moving to OMM end to end (`json2satrec`) lifts the limit.
+- **Group lists lag element sets.** Objects only in a group-list download
+  (not in "active", the debris groups or "analyst", such as rocket bodies in
+  "100 brightest") get their element sets from that daily download.
+- **Full catalog on the main thread.** Catalog parsing and merging (about
+  0.2 s for the full catalog) run on the main thread; see
+  [Performance](#performance).
 - **Storage limits.** If the browser evicts IndexedDB, the next launch simply
   downloads again.
 - **Station.** One RTL-SDR per station, plain HTTP and WebSocket for a

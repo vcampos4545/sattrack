@@ -17,7 +17,7 @@ const ISS = parseTlePair(
 );
 const T0 = Date.UTC(2019, 5, 5, 12, 0, 0);
 
-const record = (noradId: number): SatelliteRecord => ({ noradId, name: `OBJ ${noradId}`, category: 'iss', groups: [], tle: ISS, tleSourceGroup: null });
+const record = (noradId: number): SatelliteRecord => ({ noradId, name: `OBJ ${noradId}`, category: 'iss', groups: [], primaryGroup: null, filterLeaves: ['other:added'], tle: ISS, tleSourceGroup: null });
 
 const input = (over: Partial<TrackUpdateInput> = {}): TrackUpdateInput => ({
   nowMs: T0,

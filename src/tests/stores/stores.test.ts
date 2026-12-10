@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createSatelliteCatalog } from '../../services/satellite-catalog';
+import { tleToCsv } from '../fixtures/omm-csv';
 import { createMemoryStore } from '../../services/storage';
 import { DEFAULT_OBSERVER, useObserverStore } from '../../stores/observer-store';
 import { selectSelectedSatellite, setCatalogService, useSatelliteStore } from '../../stores/satellite-store';
@@ -80,11 +81,16 @@ describe('satellite store', () => {
     setCatalogService(
       createSatelliteCatalog({
         cache: createMemoryStore(),
-        fetchImpl: async (input) => new Response(String(input).includes('CATNR=5') ? VANGUARD : ISS),
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.includes('CATNR=5')) return new Response(tleToCsv(VANGUARD));
+          return new Response(url.includes('GROUP=stations&') ? tleToCsv(ISS) : 'No GP data found');
+        },
         logger: { info: () => {}, warn: () => {} },
+        membershipStaggerMs: 0,
       }),
     );
-    useSatelliteStore.setState({ enabledGroups: ['stations'], extraNoradIds: [], removedIds: [], trackedIds: [], trackedOnly: false, selectedId: null });
+    useSatelliteStore.setState({ extraNoradIds: [], removedIds: [], hiddenLeaves: [], trackedIds: [], trackedOnly: false, selectedId: null });
     await useSatelliteStore.getState().loadCatalog();
   });
 
@@ -92,9 +98,26 @@ describe('satellite store', () => {
     const s = useSatelliteStore.getState();
     expect(s.loadState).toBe('ready');
     expect(s.active.map((x) => x.noradId)).toEqual([25544]);
-    s.setCategoryVisible('iss', false);
+    expect(s.pendingGroupIds).toEqual([]);
+    s.setLeavesVisible(['stations'], false);
     expect(useSatelliteStore.getState().visible).toHaveLength(0);
-    s.setCategoryVisible('iss', true);
+    expect(useSatelliteStore.getState().hiddenLeaves).toEqual(['stations']);
+    s.showAllLeaves();
+    expect(useSatelliteStore.getState().visible).toHaveLength(1);
+  });
+
+  it('shows an object when any of its groups is shown', async () => {
+    useSatelliteStore.getState().addNoradId(5);
+    await useSatelliteStore.getState().loadCatalog();
+    const s = useSatelliteStore.getState();
+    expect(s.byId.get(5)?.filterLeaves).toEqual(['other:added']);
+    s.setLeavesVisible(['other:added'], false);
+    expect(useSatelliteStore.getState().visible.map((r) => r.noradId)).toEqual([25544]);
+    s.setLeavesVisible(['stations', 'other:added'], false);
+    expect(useSatelliteStore.getState().visible).toHaveLength(0);
+    s.setLeavesVisible(['other:added'], true);
+    expect(useSatelliteStore.getState().visible.map((r) => r.noradId)).toEqual([5]);
+    s.showAllLeaves();
   });
 
   it('selects, clears the pass on selection change, and removes', () => {
@@ -111,7 +134,7 @@ describe('satellite store', () => {
     expect(after.selectedId).toBeNull();
   });
 
-  it('downloads objects added by NORAD id outside the enabled groups', async () => {
+  it('downloads objects added by NORAD id outside the downloaded groups', async () => {
     useSatelliteStore.getState().addNoradId(5);
     expect(useSatelliteStore.getState().extraNoradIds).toEqual([5]);
     await useSatelliteStore.getState().loadCatalog();

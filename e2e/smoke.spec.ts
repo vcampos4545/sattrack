@@ -37,10 +37,10 @@ test('loads real orbital data and renders every panel', async ({ page }, testInf
   expect(speed).toBeLessThan(7.8);
   expect(inclination).toBeCloseTo(51.6, 0);
 
-  // The raw element set behind those numbers, as downloaded.
+  // The element set behind those numbers, as TLE lines written from the OMM download.
   await info.getByRole('button', { name: 'Element set (TLE)' }).click();
   await expect(info.getByTestId('element-set-text')).toContainText(/^1 25544U .+\n2 25544 /m);
-  await expect(info.getByTestId('element-set')).toContainText(/Source\s*CelesTrak GP, group "stations"/);
+  await expect(info.getByTestId('element-set')).toContainText(/Source\s*CelesTrak GP, group "[^"]+" \(OMM CSV\)/);
   // Its mean orbital elements sit beside it in the same strip.
   await info.getByRole('button', { name: 'Orbital elements' }).click();
   await expect(info.getByTestId('orbital-elements')).toContainText(/Incl\s*51\.\d{4}°/);
