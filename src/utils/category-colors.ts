@@ -6,17 +6,18 @@ import type { SatelliteCategory, SatelliteRecord } from '../types/satellite';
  * and filters so a category reads the same everywhere.
  */
 export const CATEGORY_COLORS: Record<SatelliteCategory, string> = {
-  iss: '#ffd166',
-  stations: '#f4a261',
-  gnss: '#4cc2ff',
-  weather: '#7bd88f',
-  science: '#5eead4',
-  amateur: '#f472b6',
-  comms: '#c4b5fd',
-  starlink: '#8b5cf6',
-  misc: '#f87171',
-  other: '#94a3b8',
-  debris: '#78716c',
+  iss: '#ffffff',
+  stations: '#ff8a00',
+  special: '#c44dff',
+  gnss: '#1ad1ff',
+  weather: '#2bff4f',
+  science: '#00ffe0',
+  amateur: '#ffa3ec',
+  comms: '#ff2fa0',
+  starlink: '#3f6fff',
+  misc: '#ff2a2a',
+  other: '#ffee00',
+  debris: '#a8743f',
 };
 
 /**

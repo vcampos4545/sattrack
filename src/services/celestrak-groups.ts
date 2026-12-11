@@ -62,7 +62,7 @@ export interface CatalogGroupDefinition {
 }
 
 export const CATALOG_SECTIONS: readonly CatalogSection[] = [
-  { id: 'special', label: 'Special-Interest', category: 'other' },
+  { id: 'special', label: 'Special-Interest', category: 'special' },
   { id: 'weather', label: 'Weather & Earth Resources', category: 'weather' },
   { id: 'comms', label: 'Communications', category: 'comms' },
   { id: 'navigation', label: 'Navigation', category: 'gnss' },
@@ -83,7 +83,8 @@ export const CATALOG_GROUPS: readonly CatalogGroupDefinition[] = [
   g('special', 'last-30-days', "Last 30 Days' Launches", { crossCutting: true }),
   g('special', 'stations', 'Space Stations', { category: 'stations' }),
   g('special', 'visual', '100 (or so) Brightest', { crossCutting: true }),
-  g('special', 'active', 'Active Satellites', { role: 'elements', filter: false, crossCutting: true }),
+  // Objects only in "active" are filtered under Other's "Not in any listed group", so they take its color.
+  g('special', 'active', 'Active Satellites', { role: 'elements', filter: false, crossCutting: true, category: 'other' }),
   g('special', 'analyst', 'Analyst Satellites', { role: 'elements' }),
   g('special', 'fengyun-1c-debris', 'Chinese ASAT Test Debris (FENGYUN 1C)', { role: 'elements', category: 'debris' }),
   g('special', 'iridium-33-debris', 'IRIDIUM 33 Debris', { role: 'elements', category: 'debris' }),

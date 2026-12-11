@@ -12,6 +12,7 @@
 export type SatelliteCategory =
   | 'iss'
   | 'stations'
+  | 'special'
   | 'gnss'
   | 'weather'
   | 'science'
@@ -33,6 +34,7 @@ export const CATEGORY_PRIORITY: readonly SatelliteCategory[] = [
   'comms',
   'starlink',
   'misc',
+  'special',
   'other',
   'debris',
 ];
