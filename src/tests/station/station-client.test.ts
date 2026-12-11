@@ -84,7 +84,7 @@ function harness() {
   return { client, sockets, phases, messages, frames, advance, last, phase };
 }
 
-const ADDRESS = { host: 'pi.local', port: 8765, token: 'tok' };
+const ADDRESS = { host: 'pi.local', port: 8765, token: 'tok', secure: false };
 
 describe('StationClient lifecycle', () => {
   it('connects, waits for hello, then reports connected', () => {

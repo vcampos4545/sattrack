@@ -929,9 +929,14 @@ cd station && python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/sattrack-station --simulate
 ```
 
-The page must be served over `http://` (dev server or `npm run preview`):
-browsers do not let an `https://` page open the station's plain `ws://`
-connection.
+A page served over `http://` (dev server or `npm run preview`) can use the
+station's plain `ws://` address. An `https://` page, such as the hosted web
+app, cannot: browsers block mixed content. For that, put the station behind an
+https proxy (for example `tailscale serve --bg 8765` on the Pi), start it with
+`--allow-origin` set to the web app's origin and a `--token`, and enter the
+proxy's `https://` address in the app. It then connects over `https://` and
+`wss://`, on port 443 unless the address names another. See
+[station/README.md](station/README.md#5-run-it) for details.
 
 ## Known limitations
 

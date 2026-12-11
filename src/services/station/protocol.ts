@@ -429,41 +429,55 @@ export interface StationAddress {
   host: string;
   port: number;
   token: string;
+  /** Reach the station over https:// and wss://, for example behind `tailscale serve`. */
+  secure: boolean;
 }
+
+/** Port assumed for an `https://` address that does not name one. */
+export const DEFAULT_SECURE_PORT = 443;
 
 /**
  * Normalize what a person types as the host: drops a scheme, path and
  * trailing slash, and takes a port written as `host:port`. IPv6 literals stay
- * bracketed. Returns null for an empty or unusable host.
+ * bracketed. `secure` is true for an `https://` or `wss://` scheme, false for
+ * any other scheme, and null when none was typed. Returns null for an empty
+ * or unusable host.
  */
-export function normalizeHost(input: string): { host: string; port: number | null } | null {
+export function normalizeHost(input: string): { host: string; port: number | null; secure: boolean | null } | null {
   let s = input.trim();
   if (!s) return null;
-  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(s);
+  const secure = scheme ? /^(https|wss)$/i.test(scheme[1]!) : null;
+  if (scheme) s = s.slice(scheme[0].length);
   s = s.split(/[/?#]/)[0] ?? '';
   let port: number | null = null;
   const v6 = /^\[([0-9a-f:.]+)\](?::(\d+))?$/i.exec(s);
   if (v6) {
     if (v6[2]) port = Number(v6[2]);
-    return { host: `[${v6[1]}]`, port };
+    return { host: `[${v6[1]}]`, port, secure };
   }
-  if ((s.match(/:/g) ?? []).length > 1) return /^[0-9a-f:.]+$/i.test(s) ? { host: `[${s}]`, port: null } : null;
+  if ((s.match(/:/g) ?? []).length > 1) return /^[0-9a-f:.]+$/i.test(s) ? { host: `[${s}]`, port: null, secure } : null;
   const hp = /^([^:\s]+)(?::(\d+))?$/.exec(s);
   if (!hp) return null;
   if (hp[2]) port = Number(hp[2]);
   if (port !== null && (port < 1 || port > 65535)) return null;
-  return { host: hp[1]!, port };
+  return { host: hp[1]!, port, secure };
+}
+
+/** `host:port`, leaving out the port when it is the https default. */
+function authority(a: StationAddress): string {
+  return a.secure && a.port === DEFAULT_SECURE_PORT ? a.host : `${a.host}:${a.port}`;
 }
 
 export function stationHttpBase(a: StationAddress): string {
-  return `http://${a.host}:${a.port}`;
+  return `${a.secure ? 'https' : 'http'}://${authority(a)}`;
 }
 
 export function stationWsUrl(a: StationAddress, spectrum: boolean): string {
   const q = new URLSearchParams();
   if (a.token) q.set('token', a.token);
   q.set('spectrum', spectrum ? '1' : '0');
-  return `ws://${a.host}:${a.port}/ws?${q}`;
+  return `${a.secure ? 'wss' : 'ws'}://${authority(a)}/ws?${q}`;
 }
 
 /** Download URL. The token goes in the query because a plain link cannot send headers. */

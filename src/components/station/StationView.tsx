@@ -109,8 +109,11 @@ function SetupHelp() {
           cd station{'\n'}python3 -m venv .venv && .venv/bin/pip install -e .{'\n'}.venv/bin/python -m sattrack_station --simulate
         </pre>
         <p>
-          The station speaks plain WebSocket (ws://) and is meant for a trusted home network. Browsers only allow that from a page
-          served over http://, such as a local copy of SatTrack started with npm run dev.
+          The station speaks plain WebSocket (ws://), which browsers only allow from a page served over http://, such as a local copy
+          of SatTrack started with npm run dev. To connect from an https:// page like this one, put the station behind an https proxy
+          (for example <span className="font-mono text-ink">tailscale serve --bg 8765</span> on the Pi), start it with{' '}
+          <span className="font-mono text-ink">--allow-origin</span> set to this site's address and a token, then enter the{' '}
+          <span className="font-mono text-ink">https://</span> address above (port 443 unless it names another).
         </p>
       </div>
     </div>
