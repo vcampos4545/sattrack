@@ -1,8 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect width="32" height="32" rx="7" fill="#0a101c"/>
-  <circle cx="16" cy="16" r="6" fill="#33476b"/>
-  <ellipse cx="16" cy="16" rx="12" ry="5.2" fill="none" stroke="#4cc2ff" stroke-width="2" transform="rotate(-30 16 16)"/>
-  <circle cx="16" cy="16" r="6" fill="#33476b" clip-path="url(#front)"/>
-  <clipPath id="front"><rect x="0" y="0" width="32" height="16" transform="rotate(-30 16 16)"/></clipPath>
-  <circle cx="25.6" cy="10.4" r="2.6" fill="#d5deeb"/>
+  <g transform="translate(16 16) scale(0.88) translate(-16 -16)">
+    <path d="M6.75 24.45 L3.25 29.5 H10.25 Z" fill="#7c8aa1"/>
+    <g transform="translate(11.7 19.5) rotate(45)">
+      <path d="M-9.5 0 A9.5 7 0 0 0 9.5 0 Z" fill="#4cc2ff"/>
+      <path d="M0 0 V-6.5" stroke="#4cc2ff" stroke-width="2"/>
+      <circle cy="-7.5" r="1.8" fill="#4cc2ff"/>
+      <g fill="none" stroke="#d5deeb" stroke-width="2.6" stroke-linecap="round">
+        <path d="M-3.39 -11.83 A5.5 5.5 0 0 1 3.39 -11.83"/>
+        <path d="M-6.46 -15.77 A10.5 10.5 0 0 1 6.46 -15.77"/>
+      </g>
+    </g>
+  </g>
 </svg>
