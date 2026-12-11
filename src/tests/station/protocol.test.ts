@@ -6,8 +6,10 @@ import {
   parseServerMessage,
   recordingDownloadUrl,
   settingsPatchToWire,
+  stationHttpBase,
   stationWsUrl,
 } from '../../services/station/protocol';
+import { addressFrom, connectionHostLabel, DEFAULT_CONNECTION, sanitizeStored } from '../../stores/station-store';
 import { encodeFrame, WIRE_HELLO, WIRE_SETTINGS } from './frame-fixture';
 
 describe('spectrum frame decoding', () => {
@@ -117,22 +119,73 @@ describe('server messages', () => {
 
 describe('addresses', () => {
   it('normalizes typed hosts', () => {
-    expect(normalizeHost('raspberrypi.local')).toEqual({ host: 'raspberrypi.local', port: null });
-    expect(normalizeHost(' http://192.168.1.40:9000/ ')).toEqual({ host: '192.168.1.40', port: 9000 });
-    expect(normalizeHost('ws://pi:8765/ws?x=1')).toEqual({ host: 'pi', port: 8765 });
-    expect(normalizeHost('[fe80::1]:8765')).toEqual({ host: '[fe80::1]', port: 8765 });
-    expect(normalizeHost('fe80::1')).toEqual({ host: '[fe80::1]', port: null });
+    expect(normalizeHost('raspberrypi.local')).toEqual({ host: 'raspberrypi.local', port: null, secure: null });
+    expect(normalizeHost(' http://192.168.1.40:9000/ ')).toEqual({ host: '192.168.1.40', port: 9000, secure: false });
+    expect(normalizeHost('ws://pi:8765/ws?x=1')).toEqual({ host: 'pi', port: 8765, secure: false });
+    expect(normalizeHost('[fe80::1]:8765')).toEqual({ host: '[fe80::1]', port: 8765, secure: null });
+    expect(normalizeHost('fe80::1')).toEqual({ host: '[fe80::1]', port: null, secure: null });
     expect(normalizeHost('')).toBeNull();
     expect(normalizeHost('pi:99999')).toBeNull();
     expect(normalizeHost('two words')).toBeNull();
   });
 
+  it('marks https and wss addresses secure', () => {
+    expect(normalizeHost('https://vonrpi.tail011e46.ts.net/')).toEqual({ host: 'vonrpi.tail011e46.ts.net', port: null, secure: true });
+    expect(normalizeHost('HTTPS://pi:8443')).toEqual({ host: 'pi', port: 8443, secure: true });
+    expect(normalizeHost('wss://pi/ws')).toEqual({ host: 'pi', port: null, secure: true });
+    expect(normalizeHost('https://[fe80::1]:8443/')).toEqual({ host: '[fe80::1]', port: 8443, secure: true });
+  });
+
+  it('builds secure URLs, leaving out the default 443', () => {
+    const a = { host: 'pi.ts.net', port: 443, token: 't', secure: true };
+    expect(stationHttpBase(a)).toBe('https://pi.ts.net');
+    expect(stationWsUrl(a, true)).toBe('wss://pi.ts.net/ws?token=t&spectrum=1');
+    expect(recordingDownloadUrl(a, 'x.cu8')).toBe('https://pi.ts.net/api/recordings/x.cu8?token=t');
+    expect(stationHttpBase({ ...a, port: 8443 })).toBe('https://pi.ts.net:8443');
+    expect(stationWsUrl({ ...a, port: 8443, token: '' }, false)).toBe('wss://pi.ts.net:8443/ws?spectrum=0');
+    // A plain address keeps its port, even 443.
+    expect(stationHttpBase({ ...a, secure: false })).toBe('http://pi.ts.net:443');
+  });
+
   it('builds URLs with the token in the query', () => {
-    const a = { host: 'pi.local', port: 8765, token: 'a b&c' };
+    const a = { host: 'pi.local', port: 8765, token: 'a b&c', secure: false };
     expect(stationWsUrl(a, true)).toBe('ws://pi.local:8765/ws?token=a+b%26c&spectrum=1');
     expect(stationWsUrl({ ...a, token: '' }, false)).toBe('ws://pi.local:8765/ws?spectrum=0');
     expect(recordingDownloadUrl(a, 'x y.cu8')).toBe('http://pi.local:8765/api/recordings/x%20y.cu8?token=a%20b%26c');
     expect(recordingDownloadUrl({ ...a, token: '' }, 'x.cu8', true)).toBe('http://pi.local:8765/api/recordings/x.cu8/meta');
+    expect(stationHttpBase(a)).toBe('http://pi.local:8765');
+  });
+
+  it('turns connection settings into an address', () => {
+    const c = { ...DEFAULT_CONNECTION, token: ' t ' };
+    expect(addressFrom({ ...c, host: 'pi.local' })).toEqual({ host: 'pi.local', port: 8765, token: 't', secure: false });
+    expect(addressFrom({ ...c, host: 'http://pi.local:9000' })).toEqual({ host: 'pi.local', port: 9000, token: 't', secure: false });
+    // https with no port: 443, unless the port field was changed from the plain default.
+    expect(addressFrom({ ...c, host: 'https://pi.ts.net/' })).toEqual({ host: 'pi.ts.net', port: 443, token: 't', secure: true });
+    expect(addressFrom({ ...c, host: 'https://pi.ts.net', port: 8443 })).toEqual({ host: 'pi.ts.net', port: 8443, token: 't', secure: true });
+    expect(addressFrom({ ...c, host: 'https://pi.ts.net:9443', port: 8443 })).toMatchObject({ port: 9443, secure: true });
+    // A typed scheme wins over the stored choice; no scheme keeps it.
+    expect(addressFrom({ ...c, host: 'http://pi.local', secure: true })).toMatchObject({ secure: false, port: 8765 });
+    expect(addressFrom({ ...c, host: 'pi.ts.net', port: 443, secure: true })).toMatchObject({ secure: true, port: 443 });
+    expect(addressFrom({ ...c, host: '' })).toBe('Enter the Pi host name or IP address');
+  });
+
+  it('round-trips stored addresses', () => {
+    // What connect() stores for "https://pi.ts.net/".
+    const address = addressFrom({ ...DEFAULT_CONNECTION, host: 'https://pi.ts.net/' });
+    if (typeof address === 'string') throw new Error(address);
+    const stored = { connection: { ...DEFAULT_CONNECTION, host: address.host, port: address.port, secure: address.secure, autoConnect: true } };
+    const loaded = sanitizeStored(JSON.parse(JSON.stringify(stored))).connection;
+    expect(loaded).toEqual(stored.connection);
+    expect(addressFrom(loaded)).toEqual(address);
+    expect(connectionHostLabel(loaded)).toBe('https://pi.ts.net');
+    // The form shows the label; submitting it unchanged gives the same address.
+    expect(addressFrom({ ...loaded, host: connectionHostLabel(loaded), secure: false })).toEqual(address);
+    // An address saved before https support loads as plain.
+    const old = sanitizeStored({ connection: { host: 'pi.local', port: 8765, token: '', autoConnect: true } }).connection;
+    expect(old.secure).toBe(false);
+    expect(connectionHostLabel(old)).toBe('pi.local');
+    expect(addressFrom(old)).toEqual({ host: 'pi.local', port: 8765, token: '', secure: false });
   });
 
   it('sends settings patches in wire names', () => {

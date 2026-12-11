@@ -160,10 +160,17 @@ Useful options (`--help` lists all):
 **Allowed origins.** The browser page that connects must be on the allowlist.
 If you open sattrack's dev server from another computer, for example
 `http://192.168.1.20:5173`, start the station with
-`--allow-origin http://192.168.1.20:5173`. A page served over **https** cannot
-open the station's plain `ws://` connection (browsers block mixed content), so
-run sattrack from `http://` (the dev server or `npm run preview`) when you use
-the Station view.
+`--allow-origin http://192.168.1.20:5173`.
+
+The station itself speaks plain `http://` and `ws://`, and a page served over
+**https** cannot open those (browsers block mixed content). To use the Station
+view from an https page, such as the hosted web app, put the station behind an
+https proxy. With Tailscale, `tailscale serve --bg 8765` on the Pi serves it at
+`https://<pi-name>.<tailnet>.ts.net/`. Then start the station with
+`--allow-origin` set to the web app's origin (for example
+`--allow-origin https://sattrack-five.vercel.app`) and a `--token`, and enter
+the `https://` address in the app. With no port in the address the app uses
+443, and it connects over `https://` and `wss://`.
 
 ### 6. Start on boot (systemd)
 

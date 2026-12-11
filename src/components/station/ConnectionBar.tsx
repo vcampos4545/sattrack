@@ -1,7 +1,7 @@
 import { Loader2, Plug, PlugZap, RadioTower, RefreshCw, Unplug } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { StationPhase } from '../../services/station/station-client';
-import { useStationStore } from '../../stores/station-store';
+import { connectionHostLabel, useStationStore } from '../../stores/station-store';
 import { buttonClass, controlClass } from './controls';
 
 export const PHASE_LABEL: Record<StationPhase, string> = {
@@ -51,15 +51,15 @@ export function ConnectionBar() {
   const disconnect = useStationStore((s) => s.disconnect);
   const retryNow = useStationStore((s) => s.retryNow);
 
-  const [host, setHost] = useState(connection.host);
+  const [host, setHost] = useState(() => connectionHostLabel(connection));
   const [port, setPort] = useState(String(connection.port));
   const [token, setToken] = useState(connection.token);
   const [formError, setFormError] = useState<string | null>(null);
   useEffect(() => {
-    setHost(connection.host);
+    setHost(connectionHostLabel(connection));
     setPort(String(connection.port));
     setToken(connection.token);
-  }, [connection.host, connection.port, connection.token]);
+  }, [connection.host, connection.secure, connection.port, connection.token]);
 
   const active = phase !== 'idle';
   const retryIn = useSecondsUntil(phase === 'reconnecting' ? info.retryAtMs : null);
@@ -68,7 +68,8 @@ export function ConnectionBar() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const portNum = Number(port);
-    const err = connect({ host, port: Number.isFinite(portNum) ? Math.round(portNum) : NaN, token });
+    // The typed host alone decides https: no scheme means plain ws://.
+    const err = connect({ host, port: Number.isFinite(portNum) ? Math.round(portNum) : NaN, token, secure: false });
     setFormError(err);
   };
 

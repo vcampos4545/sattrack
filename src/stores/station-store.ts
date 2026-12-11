@@ -10,6 +10,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import {
+  DEFAULT_SECURE_PORT,
   DEFAULT_STATION_PORT,
   normalizeHost,
   parseRecordingList,
@@ -36,6 +37,8 @@ export interface StationConnectionSettings {
   port: number;
   /** Shared token, empty when the station runs without one. */
   token: string;
+  /** Use https:// and wss://. Set by typing an `https://` address. */
+  secure: boolean;
   /** Reconnect on page load. Set by Connect, cleared by Disconnect. */
   autoConnect: boolean;
 }
@@ -51,7 +54,7 @@ export interface StationDisplaySettings {
   recordFormat: string;
 }
 
-export const DEFAULT_CONNECTION: StationConnectionSettings = { host: '', port: DEFAULT_STATION_PORT, token: '', autoConnect: false };
+export const DEFAULT_CONNECTION: StationConnectionSettings = { host: '', port: DEFAULT_STATION_PORT, token: '', secure: false, autoConnect: false };
 export const DEFAULT_DISPLAY: StationDisplaySettings = { autoRange: true, dbMin: -90, dbMax: -20, tuneStepHz: 10_000, recordFormat: 'cu8' };
 export const TUNE_STEPS_HZ = [1_000, 5_000, 10_000, 25_000, 100_000, 1_000_000];
 
@@ -157,13 +160,24 @@ export function applyServerMessage(state: Pick<StationState, 'status'>, msg: Ser
   }
 }
 
-/** Validated address from connection settings, or an error message. */
+/**
+ * Validated address from connection settings, or an error message. A scheme
+ * typed in the host decides `secure`; without one the stored choice stands.
+ * An `https://` address with no port of its own uses 443 unless the port
+ * field was changed from the plain default.
+ */
 export function addressFrom(c: StationConnectionSettings): StationAddress | string {
   const parsed = normalizeHost(c.host);
   if (!parsed) return 'Enter the Pi host name or IP address';
-  const port = parsed.port ?? c.port;
+  const secure = parsed.secure ?? c.secure;
+  const port = parsed.port ?? (secure && c.port === DEFAULT_STATION_PORT ? DEFAULT_SECURE_PORT : c.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return 'Port must be 1 to 65535';
-  return { host: parsed.host, port, token: c.token.trim() };
+  return { host: parsed.host, port, token: c.token.trim(), secure };
+}
+
+/** The host as the connection form shows it: `https://` kept so the secure choice stays visible. */
+export function connectionHostLabel(c: Pick<StationConnectionSettings, 'host' | 'secure'>): string {
+  return c.secure && c.host ? `https://${c.host}` : c.host;
 }
 
 const spectrumListeners = new Set<(frame: SpectrumFrame) => void>();
@@ -290,6 +304,7 @@ export function sanitizeStored(stored: unknown): { connection: StationConnection
       host: typeof c.host === 'string' ? c.host : DEFAULT_CONNECTION.host,
       port: Math.round(clampNum(c.port, 1, 65535, DEFAULT_CONNECTION.port)),
       token: typeof c.token === 'string' ? c.token : DEFAULT_CONNECTION.token,
+      secure: typeof c.secure === 'boolean' ? c.secure : DEFAULT_CONNECTION.secure,
       autoConnect: typeof c.autoConnect === 'boolean' ? c.autoConnect : DEFAULT_CONNECTION.autoConnect,
     },
     display: {
@@ -328,7 +343,7 @@ export const useStationStore = create<StationState>()(
         if (typeof address === 'string') return address;
         // Store the normalized form so "http://pi.local:8765/" round-trips cleanly.
         set({
-          connection: { ...connection, host: address.host, port: address.port, autoConnect: true },
+          connection: { ...connection, host: address.host, port: address.port, secure: address.secure, autoConnect: true },
           ...LIVE_RESET,
           recordings: [],
           recordingsState: 'idle',

@@ -101,10 +101,11 @@ describe('decode results', () => {
   });
 
   it('builds image URLs with the token in the query, path parts encoded', () => {
-    const a = { host: 'pi.local', port: 8765, token: 't&k' };
+    const a = { host: 'pi.local', port: 8765, token: 't&k', secure: false };
     expect(decodeFileUrl(a, 'x y', 'MSU-MR/rgb 1.png')).toBe('http://pi.local:8765/api/decodes/x%20y/files/MSU-MR/rgb%201.png?token=t%26k');
     expect(decodeFileUrl({ ...a, token: '' }, 'x', 'a.png', true)).toBe('http://pi.local:8765/api/decodes/x/files/a.png?download=1');
     expect(decodeFileUrl({ ...a, token: '' }, 'x', 'a.png')).toBe('http://pi.local:8765/api/decodes/x/files/a.png');
+    expect(decodeFileUrl({ host: 'pi.ts.net', port: 443, token: '', secure: true }, 'x', 'a.png')).toBe('https://pi.ts.net/api/decodes/x/files/a.png');
   });
 
   it('reads the start time from a SatDump-style name, and labels pipelines', () => {
